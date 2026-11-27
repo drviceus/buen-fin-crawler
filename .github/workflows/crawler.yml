@@ -1,0 +1,53 @@
+name: Buen Fin Crawler (gratis)
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/crawler.yml']
+  workflow_dispatch:
+    inputs:
+      brand:
+        description: Marca (dato publico)
+        required: true
+        default: Seiko
+      models:
+        description: Referencias publicas separadas por espacios
+        required: true
+        default: SRPK87 SRPE51K1
+permissions:
+  contents: read
+concurrency:
+  group: buen-fin-crawler
+  cancel-in-progress: false
+jobs:
+  crawl:
+    if: ${{ github.event.repository.private == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m unittest discover -s tests -v
+      - name: Run crawler
+        env:
+          BRAND: ${{ inputs.brand || 'Seiko' }}
+          MODELS: ${{ inputs.models || 'SRPK87 SRPE51K1' }}
+        shell: bash
+        run: |
+          read -ra models <<< "$MODELS"
+          python scripts/crawler.py --brand "$BRAND" --models "${models[@]}" --pages 2 --max-details 6 --output resultados.json
+      - name: Report JSON (public log; no paid artifact storage)
+        if: always()
+        run: |
+          if test -f resultados.json; then
+            python -c 'import json; d=json.load(open("resultados.json")); print(json.dumps(d,ensure_ascii=False,indent=2))'
+            python -c 'import json,sys; d=json.load(open("resultados.json")); sys.exit(0 if any(x.get("stage")=="detail" and x.get("result")=="ok" for x in d["audit"]) else 2)'
+          else
+            echo 'No se genero resultados.json'
+            exit 1
+          fi
