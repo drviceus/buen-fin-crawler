@@ -1,4 +1,4 @@
-name: Buen Fin Crawler (gratis)
+name: Buen Fin Crawler v0.3 (gratis)
 on:
   push:
     branches: [main]
@@ -40,7 +40,7 @@ jobs:
         shell: bash
         run: |
           read -ra models <<< "$MODELS"
-          python scripts/crawler.py --brand "$BRAND" --models "${models[@]}" --pages 2 --max-details 6 --output resultados.json
+          python scripts/crawler.py --brand "$BRAND" --models "${models[@]}" --seed-file seeds/seiko.json --pages 2 --max-details 6 --output resultados.json
       - name: Report JSON (public log; no paid artifact storage)
         if: always()
         run: |
