@@ -1,0 +1,38 @@
+import unittest, sys, json, shutil
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
+from crawler import *
+
+AMZ='https://www.amazon.com.mx/dp/B0D84C644J'
+ML='https://www.mercadolibre.com.mx/reloj-seiko-srpk87/p/MLM123456'
+def detail(title='Seiko SRPK87', brand='Seiko', model='SRPK87', price=8110, availability='InStock', ship=1503.18):
+    p={'@type':'Product','name':title,'brand':{'name':brand},'model':model,'offers':{'@type':'Offer','price':price,'priceCurrency':'MXN','availability':'https://schema.org/'+availability,'itemCondition':'https://schema.org/NewCondition','seller':{'name':'Demo seller'}}}
+    if ship is not None:p['offers']['shippingDetails']={'shippingRate':{'value':ship,'currency':'MXN'}}
+    return '<html><head><script type="application/ld+json">'+json.dumps(p)+'</script></head><body><h1>'+title+'</h1></body></html>'
+class Tests(unittest.TestCase):
+    def test_price_formats(self):
+        self.assertEqual(amount('$8,110.00'),8110); self.assertEqual(amount('3.669,14'),3669.14)
+    def test_model(self):
+        self.assertTrue(model_match('Seiko SRPK87K1',['SRPK87'])); self.assertFalse(model_match('Seiko SRPK69',['SRPK87'])); self.assertFalse(model_match('Seiko SRPD51',['SRPE51']))
+    def test_amazon_search(self):
+        html='<div data-component-type="s-search-result" data-asin="B0D84C644J"><h2>Seiko SRPK87</h2></div>'*2
+        self.assertEqual(len(parse_search(html,AMZ,'amazon')),1)
+    def test_ml_search(self):
+        html='<a class="poly-component__title" href="'+ML+'">Seiko SRPK87</a>'
+        self.assertEqual(parse_search(html,ML,'mercadolibre')[0]['url'],ML)
+    def test_total(self):
+        r=parse_detail(detail(),AMZ,'amazon',['SRPK87']); self.assertEqual(r['total_before_unconfirmed_taxes'],9613.18); self.assertTrue(r['stock']); self.assertTrue(r['match'])
+    def test_unknown_shipping(self):
+        r=parse_detail(detail(ship=None),AMZ,'amazon',['SRPK87']); self.assertIsNone(r['shipping']); self.assertIsNone(r['total_before_unconfirmed_taxes'])
+    def test_free_shipping(self):
+        r=parse_detail(detail(ship=0),ML,'mercadolibre',['SRPK87']); self.assertEqual(r['shipping'],0); self.assertEqual(r['total_before_unconfirmed_taxes'],8110)
+    def test_out_of_stock(self):
+        r=parse_detail(detail(availability='OutOfStock'),ML,'mercadolibre',['SRPK87']); self.assertFalse(r['stock'])
+    def test_risk(self):
+        r=parse_detail(detail(brand='As described',model='FW-012'),ML,'mercadolibre',['SRPK87']); self.assertIn('marca genérica o no acreditada',r['flags']); self.assertIn('modelo de ficha no coincide',r['flags'])
+    def test_other_model(self):
+        r=parse_detail(detail(title='Seiko SRPE53',model='SRPE53'),ML,'mercadolibre',['SRPE51']); self.assertFalse(r['match'])
+    def test_dom_render(self):
+        with sync_playwright() as p:
+            b=p.chromium.launch(headless=True,**({'executable_path':shutil.which('chromium')} if shutil.which('chromium') else {})); page=b.new_page(); page.set_content('<h1>Demo</h1><script>document.querySelector("h1").textContent="Seiko SRPK87"</script>'); self.assertEqual(page.locator('h1').inner_text(),'Seiko SRPK87'); b.close()
+if __name__=='__main__':unittest.main(verbosity=2)
