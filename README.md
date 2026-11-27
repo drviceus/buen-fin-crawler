@@ -1,10 +1,10 @@
-# Buen Fin Crawler v0.2
+# Buen Fin Crawler v0.3
 
 Crawler de ofertas en México basado en [Microsoft Playwright Python](https://github.com/microsoft/playwright-python) y Beautiful Soup. No requiere Apify, llaves de API ni servicios de scraping de pago. No garantiza que las tiendas permitan acceso automatizado; seguir sus términos y robots aplicables.
 
 ## GitHub Actions
 
-En Actions > Buen Fin Crawler (gratis) > Run workflow, introducir marca y referencias públicas separadas por espacios. El workflow solo permite ejecución en repositorios públicos, con un runner estándar de Linux y un límite de 8 minutos. No requiere secretos ni almacena artefactos. Los resultados se imprimen en el log público Report JSON. No introducir datos personales, direcciones ni credenciales. GitHub aplica sus propios términos y límites de uso. La primera prueba consulta Seiko SRPK87 y SRPE51K1.
+En Actions > Buen Fin Crawler v0.3 (gratis) > Run workflow, introducir marca y referencias públicas separadas por espacios. El workflow solo permite ejecución en repositorios públicos, con un runner estándar de Linux y un límite de 8 minutos. No requiere secretos ni almacena artefactos. Los resultados se imprimen en el log público Report JSON. No introducir datos personales, direcciones ni credenciales. GitHub aplica sus propios términos y límites de uso. La primera prueba consulta Seiko SRPK87 y SRPE51K1.
 
 ## Ejecución local
 
@@ -14,7 +14,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 python -m playwright install chromium
 python -m unittest discover -s tests -v
-python scripts/crawler.py --brand Seiko --models SRPK87 SRPE51K1 --pages 2 --output resultados.json
+python scripts/crawler.py --brand Seiko --models SRPK87 SRPE51K1 --seed-file seeds/seiko.json --pages 2 --output resultados.json
 ```
 
 ## Salida y limitaciones
@@ -22,3 +22,6 @@ python scripts/crawler.py --brand Seiko --models SRPK87 SRPE51K1 --pages 2 --out
 El JSON contiene results, candidates, audit, coverage y paid_api_calls. Un envío desconocido no es gratis; el total parcial no representa necesariamente el checkout. Las pruebas con HTML sintético no son datos de tiendas. Los adaptadores Amazon y Mercado Libre son específicos; Liverpool, Walmart y Palacio usan un extractor genérico experimental. No se certifica autenticidad, no se extraen todos los vendedores o cupones, no se incluyen impuestos finales, no se eluden controles de acceso ni se realiza compra. El acceso bloqueado se reporta como cobertura incompleta.
 
 SKILL.md describe el procedimiento reutilizable. Publicarlo aquí no instala automáticamente una skill en ChatGPT.
+
+## Cambios v0.3
+Las fichas de referencia se cargan desde seeds/seiko.json. El motor detecta páginas de desafío y redirecciones de bloqueo aun con HTTP 200; si no hay tarjetas reconocibles, registra unverified_search. No considera una consulta vacía prueba de inexistencia. Amazon Creators API y Mercado Libre OAuth no están habilitadas; no se envían credenciales ni se cobran APIs externas.
