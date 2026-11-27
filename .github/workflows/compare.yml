@@ -1,0 +1,21 @@
+name: Buen Fin comparador v0.4 (sin red comercial)
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/compare.yml','scripts/compare.cjs','tests/test_compare.cjs','examples/seiko-web-2026-11-27.json']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: ${{ github.event.repository.private == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test comparison
+        run: node tests/test_compare.cjs
+      - name: Compare historical evidence (not a live search)
+        run: node scripts/compare.cjs examples/seiko-web-2026-11-27.json
