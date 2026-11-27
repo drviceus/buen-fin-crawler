@@ -12,3 +12,6 @@ description: Busca ofertas por referencia exacta en México, con Playwright loca
 6. Presentar enlaces directos y hora de consulta, primero ofertas con disponibilidad y costos confirmados; separar candidatos pendientes de validar. Registrar limitaciones, fuentes y alternativas; no inventar resultados.
 
 Adaptadores iniciales: Amazon MX, Mercado Libre MX; Liverpool, Walmart y Palacio con extractor genérico experimental. Los selectores deben validarse en las páginas reales. El crawler no inicia sesión, no compra, no crea cuentas, no monitorea en segundo plano.
+
+## v0.3
+Usar `--seed-file seeds/seiko.json` para la prueba de referencia. Para otros productos crear un JSON con objetos store, model, url (enlaces publicos confirmados). Las semillas se consultan primero; no se intenta otra ruta de la misma tienda tras detectar control de acceso. Los resultados HTTP 200 sin tarjetas o datos comprobables se marcan como no verificados. No usar APIs oficiales sin credenciales autorizadas: Mercado Libre requiere OAuth y Amazon Creators API exige elegibilidad de afiliados. En caso de bloqueo, utilizar la búsqueda web nativa como fuente separada.
