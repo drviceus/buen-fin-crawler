@@ -3,3 +3,7 @@ __pycache__/
 *.pyc
 resultados.json
 .env
+
+# Private local shopping history
+.buen-fin-local/
+observaciones.json
