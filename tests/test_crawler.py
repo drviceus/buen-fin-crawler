@@ -35,4 +35,20 @@ class Tests(unittest.TestCase):
     def test_dom_render(self):
         with sync_playwright() as p:
             b=p.chromium.launch(headless=True,**({'executable_path':shutil.which('chromium')} if shutil.which('chromium') else {})); page=b.new_page(); page.set_content('<h1>Demo</h1><script>document.querySelector("h1").textContent="Seiko SRPK87"</script>'); self.assertEqual(page.locator('h1').inner_text(),'Seiko SRPK87'); b.close()
+    def test_block_redirect(self):
+        self.assertTrue(block_reason(200,'https://www.walmart.com.mx/blocked?url=foo','Walmart','<html></html>'))
+        self.assertTrue(block_reason(403,AMZ,'Seiko',''))
+        self.assertIsNone(block_reason(200,AMZ,'Seiko','<h1>Seiko</h1>'))
+    def test_block_body(self):
+        self.assertTrue(block_reason(200,AMZ,'Amazon','<p>Introduce los caracteres que ves</p>'))
+    def test_alt_amazon_search(self):
+        html='<div class="s-result-item" data-asin="B0D84C644J"><h2>Seiko SRPK87</h2></div>'
+        self.assertEqual(len(parse_search(html,AMZ,'amazon')),1)
+        html='<a href="/dp/B0D84C644J">Seiko SRPK87</a>'
+        self.assertEqual(parse_search(html,AMZ,'amazon')[0]['url'],AMZ)
+    def test_seeds(self):
+        from types import SimpleNamespace
+        args=SimpleNamespace(seeds=[{'store':'amazon','model':'SRPK87','url':AMZ},{'store':'amazon','model':'SRPK87','url':'https://example.com/dp/B0D84C644J'}])
+        self.assertEqual(seed_urls(args,'amazon','SRPK87'),[AMZ])
+        self.assertEqual(seed_urls(args,'amazon','SRPE51'),[])
 if __name__=='__main__':unittest.main(verbosity=2)
