@@ -61,9 +61,13 @@ def search_url(store,q,p):
 def parse_search(html,url,store):
     doc=soup(html); out=[]
     if store=='amazon':
-        for c in doc.select('[data-component-type="s-search-result"][data-asin]'):
-            asin=c.get('data-asin'); title=txt(c,'h2, [data-cy="title-recipe"]')
-            if asin and title: out.append({'url':f'https://www.amazon.com.mx/dp/{asin}','title':title})
+        for c in doc.select('[data-component-type="s-search-result"][data-asin], .s-result-item[data-asin], [data-asin][data-index]'):
+            asin=c.get('data-asin'); title=txt(c,'h2, [data-cy="title-recipe"], a.a-link-normal.s-line-clamp-2, .a-size-base-plus.a-color-base')
+            if re.fullmatch(r'[A-Z0-9]{10}',asin or '',re.I) and title: out.append({'url':f'https://www.amazon.com.mx/dp/{asin}','title':title})
+        for a in doc.select('a[href*="/dp/"], a[href*="/gp/product/"]'):
+            href=urljoin(url,a.get('href','')); title=a.get('aria-label') or a.get_text(' ',strip=True)
+            if title and valid_domain(href,store) and re.search(r'/(?:dp|gp/product)/[A-Z0-9]{10}',urlsplit(href).path,re.I):
+                out.append({'url':href,'title':title})
     elif store=='mercadolibre':
         for a in doc.select('a.poly-component__title, a.ui-search-link, a.ui-search-item__group__element'):
             title=a.get_text(' ',strip=True); href=a.get('href','')
@@ -95,12 +99,18 @@ def parse_detail(html,url,store,models):
     for tr in doc.select('tr'):
         cells=tr.select('th,td')
         if len(cells)>=2: attrs[cells[0].get_text(' ',strip=True).rstrip(':')]=cells[1].get_text(' ',strip=True)
+    if store=='amazon':
+        for row in doc.select('#detailBullets_feature_div li, #productDetails_feature_div li'):
+            key=row.select_one('.a-text-bold')
+            if key:
+                k=key.get_text(' ',strip=True).strip(' :\u200e\u200f'); v=row.get_text(' ',strip=True).replace(key.get_text(' ',strip=True),'',1).strip(' :\u200e\u200f')
+                if k and v: attrs[k]=v
     brand=attrs.get('brand') or next((v for k,v in attrs.items() if k.lower() in ('marca','brand')),None)
     if isinstance(brand,dict): brand=brand.get('name')
-    seller=txt(doc,'#sellerProfileTriggerId, #merchantInfo, .ui-pdp-seller__header__title, .ui-pdp-seller__name')
+    seller=txt(doc,'#sellerProfileTriggerId, #merchantInfo, #tabular-buybox .tabular-buybox-text[tabular-attribute-name="Vendido por"], .ui-pdp-seller__header__title, .ui-pdp-seller__name')
     if not seller and isinstance(offers.get('seller'),dict): seller=offers['seller'].get('name')
     price=amount(offers.get('price'))
-    if store=='amazon': price=amount(txt(doc,'#corePrice_feature_div .a-price .a-offscreen, #corePriceDisplay_desktop_feature_div .a-price .a-offscreen, #price_inside_buybox')) or price
+    if store=='amazon': price=amount(txt(doc,'#corePrice_feature_div .a-price .a-offscreen, #corePriceDisplay_desktop_feature_div .a-price .a-offscreen, #price_inside_buybox, #priceblock_ourprice, #priceblock_dealprice, #apex_desktop .a-price .a-offscreen, #newBuyBoxPrice')) or price
     elif store=='mercadolibre':
         whole=txt(doc,'.ui-pdp-price__second-line .andes-money-amount__fraction'); cents=txt(doc,'.ui-pdp-price__second-line .andes-money-amount__cents')
         if whole: price=amount(whole+('.'+cents if cents else '')) or price
@@ -136,16 +146,34 @@ def parse_detail(html,url,store,models):
     if stock is not True: flags.append('existencias no confirmadas' if stock is None else 'agotado')
     return dict(store=store,url=canonical(url),title=title,models=models,match=exact,brand=brand,seller=seller,price=price,currency=currency,shipping=shipping,total_before_unconfirmed_taxes=round(price+shipping,2) if price is not None and shipping is not None else None,stock=stock,condition=condition,flags=flags,checked_at=now(),attributes=attrs,shipping_text=shipping_text)
 
+def block_reason(status, final_url, title, html):
+    if status in (401,403,429): return 'http access control'
+    path=urlsplit(final_url).path.lower()
+    if re.search(r'/(?:blocked|captcha|challenge|validatecaptcha|signin)(?:/|$)',path):
+        return 'redirect to access challenge'
+    doc=soup(html)
+    if re.search(r'captcha|robot check|access denied|verifica que eres humano|acceso denegado|just a moment',title,re.I): return 'challenge title'
+    if doc.select_one('#captchacharacters, form[action*="validateCaptcha"], #px-captcha, #challenge-form, iframe[src*="captcha"]'):
+        return 'challenge element'
+    text=doc.get_text(' ',strip=True)
+    if len(text)<8000 and re.search(r'enter the characters you see below|sorry, we just need to make sure|introduce los caracteres que ves|verifica que eres humano|comprueba que eres humano|presiona y mant[eé]n|press and hold to confirm|access to this page has been denied',text,re.I):
+        return 'challenge text'
+    return None
+
+def seed_urls(args,store,model):
+    return [canonical(x['url']) for x in getattr(args,'seeds',[]) if x.get('store')==store and str(x.get('model','')).upper()==model.upper() and valid_domain(x.get('url',''),store)]
+
 def load_page(page,url,timeout):
     try:
         response=page.goto(url,wait_until='domcontentloaded',timeout=timeout*1000)
         status=response.status if response else None
         page.wait_for_timeout(700)
         html=page.content(); title=page.title(); doc=soup(html)
-        if status in (401,403,429) or re.search(r'captcha|robot check|access denied|verifica que eres humano',title,re.I) or doc.select_one('#captchacharacters, form[action*="validateCaptcha"]'):
-            return None,dict(url=url,status=status,result='blocked',reason='access control')
+        reason=block_reason(status,page.url,title,html)
+        if reason:
+            return None,dict(url=url,status=status,result='blocked',reason=reason,final_url=page.url)
         if status and status>=400: return None,dict(url=url,status=status,result='http_error')
-        return html,dict(url=url,status=status,result='ok',final_url=page.url)
+        return html,dict(url=url,status=status,result='ok',final_url=page.url,page_title=title[:160],visible_text_length=len(doc.get_text(' ',strip=True)))
     except BrowserError as e: return None,dict(url=url,result='network_error',reason=str(e).splitlines()[0])
 
 def run(args):
@@ -157,20 +185,46 @@ def run(args):
         for store in args.stores:
             for model in args.models:
                 if store in store_halted: break
+                # Known public product URLs first, then discovery. Stop on any access control.
+                def inspect(url,origin):
+                    if url in seen or store in store_halted: return
+                    seen.add(url)
+                    html,event=load_page(page,url,args.timeout)
+                    event.update(store=store,stage='detail',model=model,origin=origin)
+                    if html and valid_domain(page.url,store):
+                        r=parse_detail(html,page.url,store,[model])
+                        if r['match'] and r['price'] is not None:
+                            event['result']='ok'
+                        else:
+                            event['result']='unverified_detail'
+                        results.append(r)
+                    elif event['result'] in ('blocked','network_error'): store_halted.add(store)
+                    else:
+                        if html: event['result']='unexpected_redirect'
+                    audit.append(event)
+                    time.sleep(args.delay)
+                for url in seed_urls(args,store,model):
+                    inspect(url,'known_public_url')
+                if store in store_halted: break
                 matches=[]
                 for i in range(1,args.pages+1 if store in ('amazon','mercadolibre') else 2):
-                    url=search_url(store,f'{args.brand} {model}',i); html,event=load_page(page,url,args.timeout); audit.append(dict(event,store=store,stage='search',model=model))
+                    url=search_url(store,f'{args.brand} {model}',i)
+                    html,event=load_page(page,url,args.timeout)
+                    event.update(store=store,stage='search',model=model)
                     if not html:
+                        audit.append(event)
                         if event['result'] in ('blocked','network_error'): store_halted.add(store)
                         break
-                    cards=parse_search(html,url,store); matches.extend(x for x in cards if model_match(x['title'],[model])); time.sleep(args.delay)
-                for card in matches[:args.max_details]:
-                    if store in store_halted: break
-                    if card['url'] in seen: continue
-                    seen.add(card['url']); html,event=load_page(page,card['url'],args.timeout); audit.append(dict(event,store=store,stage='detail',model=model))
-                    if html and valid_domain(page.url,store): results.append(parse_detail(html,page.url,store,[model]))
-                    elif event['result'] in ('blocked','network_error'): store_halted.add(store)
+                    cards=parse_search(html,url,store)
+                    exact=[x for x in cards if model_match(x['title'],[model])]
+                    event.update(cards=len(cards),matched_cards=len(exact))
+                    if not cards: event['result']='unverified_search'
+                    audit.append(event)
+                    matches.extend(exact)
                     time.sleep(args.delay)
+                    if not cards: break
+                for card in matches[:args.max_details]:
+                    inspect(card['url'],'search')
         ctx.close(); browser.close()
     eligible=[r for r in results if r['match'] and r['stock'] is True and r['price'] is not None and not any(f in r['flags'] for f in ('marca genérica o no acreditada','modelo de ficha no coincide','usado'))]
     eligible.sort(key=lambda r:(r['total_before_unconfirmed_taxes'] is None,r['total_before_unconfirmed_taxes'] or r['price']))
@@ -179,5 +233,5 @@ def run(args):
     print(json.dumps(dict(results=len(results),candidates=len(eligible),coverage=report['coverage'],audit=audit,paid_api_calls=0),ensure_ascii=False,indent=2))
 
 def main():
-    p=argparse.ArgumentParser(); p.add_argument('--brand',required=True); p.add_argument('--models',nargs='+',required=True); p.add_argument('--stores',nargs='+',choices=STORES,default=['amazon','mercadolibre','liverpool','walmart','palacio']); p.add_argument('--pages',type=int,default=2); p.add_argument('--max-details',type=int,default=10); p.add_argument('--timeout',type=int,default=10); p.add_argument('--delay',type=float,default=1.5); p.add_argument('--output',default='resultados.json'); args=p.parse_args(); run(args)
+    p=argparse.ArgumentParser(); p.add_argument('--brand',required=True); p.add_argument('--models',nargs='+',required=True); p.add_argument('--stores',nargs='+',choices=STORES,default=['amazon','mercadolibre','liverpool','walmart','palacio']); p.add_argument('--pages',type=int,default=2); p.add_argument('--max-details',type=int,default=10); p.add_argument('--timeout',type=int,default=10); p.add_argument('--delay',type=float,default=1.5); p.add_argument('--output',default='resultados.json'); p.add_argument('--seed-file',type=Path); args=p.parse_args(); args.seeds=json.loads(args.seed_file.read_text(encoding='utf8')) if args.seed_file else []; run(args)
 if __name__=='__main__': main()
