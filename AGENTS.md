@@ -1,0 +1,2 @@
+# Buen Fin
+Para solicitudes de compra y comparación de productos, aplicar la skill .agents/skills/buen-fin/SKILL.md. El flujo principal usa búsqueda nativa y Chrome local autorizado, no los crawlers remotos históricos. Priorizar volumen útil, consultas paralelas permitidas y verificación selectiva; cero servicios comerciales facturables, sin eludir controles de acceso. No publicar datos privados. No iniciar compras sin petición expresa. Las pruebas de GitHub no acreditan el acceso real a tiendas.
