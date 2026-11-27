@@ -25,3 +25,7 @@ SKILL.md describe el procedimiento reutilizable. Publicarlo aquí no instala aut
 
 ## Cambios v0.3
 Las fichas de referencia se cargan desde seeds/seiko.json. El motor detecta páginas de desafío y redirecciones de bloqueo aun con HTTP 200; si no hay tarjetas reconocibles, registra unverified_search. No considera una consulta vacía prueba de inexistencia. Amazon Creators API y Mercado Libre OAuth no están habilitadas; no se envían credenciales ni se cobran APIs externas.
+
+## Flujo principal: Buen Fin Local (Codex)
+
+La skill en `.agents/skills/buen-fin/SKILL.md` se descubre en Codex al abrir una copia local de este repositorio. Usar Codex Local con el complemento oficial Chrome autorizado. No requiere ejecutar GitHub Actions para cada búsqueda. El navegador local no está validado todavía en este proyecto. Planificar consultas sin red: `node scripts/plan-search.cjs Seiko SRPK87 SRPE51K1`. Comparar observaciones con `node scripts/compare.cjs observaciones.json`. Mantener el historial local en `.buen-fin-local/`, ignorado por Git. No usar credenciales ni publicar datos personales. Los crawlers remotos anteriores son experimentos históricos, no la ruta principal.
