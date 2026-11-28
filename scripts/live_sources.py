@@ -6,9 +6,10 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 import woo_public
+import shopify_public
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urljoin, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from urllib.robotparser import RobotFileParser
 
 from bs4 import BeautifulSoup
@@ -33,7 +34,7 @@ def read(url, token=None):
     if token:
         headers["Authorization"] = "Bearer " + token
     try:
-        with build_opener(NoRedirect()).open(Request(url, headers=headers), timeout=6) as resp:
+        with build_opener(ProxyHandler({}), NoRedirect()).open(Request(url, headers=headers), timeout=6) as resp:
             data = resp.read(MAX_BYTES+1)
             if len(data) > MAX_BYTES:
                 return None, {"result": "respuesta_demasiado_grande"}
@@ -48,7 +49,7 @@ def read(url, token=None):
 def allowed():
     config = catalog.DATA / "fuentes.json"
     if not config.exists():
-        return {"akeeni"}
+        return {"akeeni", "seiko_mx"}
     values = json.loads(config.read_text())["lectura_autorizada"]
     if not isinstance(values, list) or any(k not in MARKETS and k != "ml_api" for k in values):
         raise ValueError("Configuración de fuentes inválida.")
@@ -134,6 +135,7 @@ def cards(html, base, market):
 def details(html, url):
     doc = BeautifulSoup(html, "html.parser")
     rows = []
+    requested = urlsplit(identity(url))
     for product in products_jsonld(doc):
         offers = product.get("offers")
         for offer in offers if isinstance(offers, list) else [offers]:
@@ -148,7 +150,10 @@ def details(html, url):
                 continue
             # A product page may embed recommendations or a default variant.
             # Only accept an offer explicitly linked to the requested listing.
-            if not direct or identity(offer_url) != identity(url):
+            resolved = urlsplit(identity(offer_url))
+            variant_link = (not requested.query and resolved._replace(query="") == requested and
+                            set(parse_qs(resolved.query)) == {"variant"})
+            if not direct or not (resolved == requested or variant_link):
                 continue
             name = product.get("name")
             currency = offer.get("priceCurrency")
@@ -160,7 +165,7 @@ def details(html, url):
                 continue
             avail = str(offer.get("availability", "")).split("/")[-1]
             condition = str(offer.get("itemCondition", "")).split("/")[-1]
-            r = {"url": url, "titulo": name[:300], "precio": str(price), "moneda": currency,
+            r = {"url": offer_url, "titulo": name[:300], "precio": str(price), "moneda": currency,
                  "stock": {"InStock": "disponible", "OutOfStock": "agotado", "SoldOut": "vendido",
                            "Discontinued": "eliminado"}.get(avail, "desconocido")}
             for k, v in (("marca", product.get("brand")), ("modelo", product.get("model") or product.get("mpn")),
@@ -249,11 +254,30 @@ def run_one(guard, enabled, market, url, stage):
         rows = ml_rows(body, api)
     elif woo:
         rows = woo_public.parse(body, stage, url)
+    elif market == "seiko_mx" and stage == "search":
+        data = json.loads(body)["resources"]["results"]["products"]
+        rows = []
+        for p in data[:20]:
+            # Predictive search may append analytics. The handle is the
+            # documented storefront path component, independent of those tags.
+            if not re.fullmatch("[a-zA-Z0-9_-]+", p.get("handle", "")):
+                continue
+            rows.append({"url": "https://seikomexico.com/products/"+p["handle"], "titulo": p["title"][:300]})
     elif stage == "detail":
         rows = details(body, url)
     else:
         rows = cards(body, url, market)
     at = time.time()
+    if market == "seiko_mx" and stage == "detail" and not rows:
+        ajax = url.split("?")[0].rstrip("/") + ".js"
+        denial = permitted(guard, group, ajax)
+        if denial:
+            return [], denial
+        variants, variant_event = access(guard, group, ajax)
+        if variants is None:
+            return [], variant_event
+        rows = shopify_public.variants(body, variants, url)
+        at = time.time()
     if rows:
         guard.save(group, stage, key, {"rows": rows, "at": at})
     return rows, {"result": "ok" if rows else "sin_evidencia", "observado": at}
@@ -294,4 +318,3 @@ def batch(jobs):
 
     with ThreadPoolExecutor(max_workers=3) as pool:
         return [r for group in pool.map(worker, groups.values()) for r in group]
-

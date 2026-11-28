@@ -23,9 +23,9 @@ MARKETS = {m.key: m for m in (
     Market("amazon_us", "amazon.com", AMAZON, "https://www.amazon.com/s?k={q}"),
     Market("amazon_jp", "amazon.co.jp", AMAZON, "https://www.amazon.co.jp/s?k={q}"),
     Market("mercadolibre", "mercadolibre.com.mx", r"/(?:p/MLM\d+|MLM-\d+)", "https://listado.mercadolibre.com.mx/{q}"),
-    Market("liverpool", "liverpool.com.mx", r"/tienda/pdp/.+"),
-    Market("walmart", "walmart.com.mx", r"/ip/.+"),
-    Market("palacio", "elpalaciodehierro.com", r"/[^/]+\.html$"),
+    Market("liverpool", "liverpool.com.mx", r"/tienda/pdp/.+", "https://www.liverpool.com.mx/tienda?s={q}"),
+    Market("walmart", "walmart.com.mx", r"/ip/.+", "https://www.walmart.com.mx/search?q={q}"),
+    Market("palacio", "elpalaciodehierro.com", r"/[^/]+\.html$", "https://www.elpalaciodehierro.com/search?q={q}"),
     Market("coppel", "coppel.com", r"(?:/p/|-p[m]?[-/])[^/]+"),
     Market("sears", "sears.com.mx", r"/producto/\d+"),
     Market("costco", "costco.com.mx", r"/p/\d+"),
@@ -42,10 +42,14 @@ MARKETS = {m.key: m for m in (
     Market("shinei", "net-shinei.co.jp", r"/(?:item/detail(?:\.php)?|products/detail)(?:/|$)"),
     Market("zenmarket", "zenmarket.jp", r"/(?:[\w-]+/)?(?:auction|item|product)\.aspx"),
     Market("buyee", "buyee.jp", r"/item/(?:yahoo/auction/|[^/]+/)[^/]+"),
+    Market("canon_mx", "tiendacanon.com.mx", r"/(?:es_mx/)?p/[^/]+"),
+    Market("seiko_mx", "seikomexico.com", r"/products/[^/]+/?$", "https://seikomexico.com/search/suggest.json?q={q}&resources%5Btype%5D=product"),
+    Market("seiko_jp", "seikowatches.com", r"/[a-z]{2,6}-[a-z]{2}/products/[^/]+/[^/]+"),
+    Market("nordstrom", "nordstrom.com", r"/s/(?:[^/]+/)?\d+"),
     Market("akeeni", "akeeni.com", r"/products?/[^/]+/?$", "https://akeeni.com/wp-json/wc/store/v1/products?search={q}&per_page=20"),
     Market("shopify", "myshopify.com", r"/products/[^/]+/?$"),
 )}
-TRACKING = {"tag", "ref", "ref_", "gclid", "fbclid", "qid", "sprefix", "crid", "dib", "dib_tag", "sr", "ufe", "referrer", "tracking_id", "matt_tool"}
+TRACKING = {"tag", "ref", "ref_", "gclid", "fbclid", "qid", "sprefix", "crid", "dib", "dib_tag", "sr", "ufe", "referrer", "tracking_id", "matt_tool", "__mk_es_mx", "keywords", "language", "linkcode", "linkid", "hvadid", "mcid", "scid", "sc2id"}
 PUBLIC_KEYS = {"variant", "sku", "skuid", "item_id", "wid", "m", "smid", "seller", "sellerid",
                "var", "th", "psc", "color", "size", "id", "code", "item", "itemcode", "quantity",
                "sku_id", "offeringid", "variation", "variation_id", "pid", "c", "s", "shp", "page"}
@@ -66,7 +70,8 @@ def listing(raw):
     for k, v in pairs:
         if k.lower().startswith("utm_") or k.lower() in TRACKING:
             continue
-        if k.lower() not in PUBLIC_KEYS:
+        if k.lower() not in PUBLIC_KEYS and not (market and market.key == "akeeni" and k.lower() in
+                {"body","spring","bcc","plate","airtag","phone","wrap","font","graphic","scale","section"}):
             raise ValueError("El enlace incluye parámetros no identificados. Usa la URL pública de la ficha.")
         public.append((k, v))
     url = urlunsplit(("https", host, p.path or "/", urlencode(sorted(public)), ""))
@@ -80,4 +85,3 @@ def identity(url):
     if asin and any(p.hostname in (m.domain, "www." + m.domain) for m in MARKETS.values() if m.path == AMAZON):
         return urlunsplit(("https", p.hostname.removeprefix("www."), "/dp/" + asin[0].strip("/").split("/")[-1].upper(), p.query, ""))
     return url
-

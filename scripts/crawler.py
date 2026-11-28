@@ -59,7 +59,9 @@ def canonical(url):
     p=urlsplit(url)
     if 'amazon.' in p.netloc:
         m=re.search(r'/(?:dp|gp/product)/([A-Z0-9]{10})',p.path,re.I)
-        if m: return f'https://www.amazon.com.mx/dp/{m.group(1).upper()}'
+        if m:
+            clean=urlsplit(amazon_public_url(url))
+            return urlunsplit((clean.scheme,clean.netloc,'/dp/'+m.group(1).upper(),clean.query,''))
     # ML item_id identifies a specific seller offer on catalog pages; preserve it.
     from urllib.parse import parse_qs,urlencode
     q=parse_qs(p.query); keep={k:q[k][0] for k in ('item_id','wid','skuId','variant') if k in q}
@@ -277,7 +279,7 @@ def run(args):
                 if store in store_halted: break
                 # Known public product URLs first, then discovery. Stop on any access control.
                 def inspect(url,origin,url_source='provided_url'):
-                    identity=canonical(url)
+                    identity=(model,canonical(url))
                     if identity in seen or store in store_halted: return
                     seen.add(identity)
                     r,event=guarded_page(guard,page,url,args.timeout,store,'detail',model)
@@ -329,7 +331,7 @@ def run(args):
                     matches.extend(relevant)
                     time.sleep(args.delay)
                     if not cards: break
-                matches=list({canonical(x['url']):x for x in matches if canonical(x['url']) not in seen}.values())
+                matches=list({canonical(x['url']):x for x in matches if (model,canonical(x['url'])) not in seen}.values())
                 if len(matches)>args.max_details:
                     audit.append(dict(store=store,model=model,stage='detail_budget',result='incomplete',remaining=len(matches)-args.max_details))
                 for card in matches[:args.max_details]:

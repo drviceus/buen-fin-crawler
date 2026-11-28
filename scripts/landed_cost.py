@@ -60,4 +60,3 @@ def quote(offer, costs, rates):
             raise ValueError("Falta la condición de la promoción.")
         out.update(condicional_mxn=money((base - discount - coupon) * fx), condicion=costs["condicion"])
     return out
-

@@ -61,19 +61,24 @@ def validate(value, schema, path="argumentos"):
 TARGET = obj({**{k: string() for k in ("marca", "modelo", "descripcion", "categoria", "caracteristicas", "referencia")},
               "alternativas": arr(string(), 8)})
 TIENDA = option([*MARKETS, "independiente"])
-SEARCH = obj({"productos": arr(TARGET, 8), "tiendas": arr(TIENDA, 25),
+SEARCH = obj({"productos": arr(TARGET, 8), "tiendas": arr(TIENDA, len(MARKETS)+1),
               "limite": integer(1, 30), "desplazamiento": integer(0, 100000)}, ["productos"])
 MONEY = {"type": "number", "minimum": 0, "maximum": 10**12}
 ID = string(64, "[0-9a-f]{64}")
 URL = string(2048)
 OFFER = obj({"url": URL, **{k: string(300) for k in ("titulo", "marca", "modelo", "referencia", "categoria",
              "caracteristicas", "vendedor", "variante", "condicion")}, "observado": string(40),
+             "promociones": arr(obj({"descripcion": string(), "condicion": string(), "importe": MONEY}, ["descripcion"]), 8),
              "moneda": string(3, "[A-Z]{3}"), "stock": option(["disponible","agotado","vendido","eliminado","desconocido"]),
              **{k: MONEY for k in catalog.MONEY}}, ["url"])
 COSTS = obj({**{k: MONEY for k in ("envio","impuestos","comision","consolidacion","descuento","cupon_condicional")},
              "condicion": string(), "paquete": obj({k: MONEY for k in ("importe","peso_unidad","peso_total")},
                                                    ["importe","peso_unidad","peso_total"])})
 FX = obj({"mxn_por_unidad": MONEY, "fecha": string(10)}, ["mxn_por_unidad", "fecha"])
+
+
+def plan_read_only(args):
+    return catalog.plan(args, log=False)
 
 
 def search(args):
@@ -85,8 +90,15 @@ def search(args):
         if not p["ampliacion"]:
             continue
         for m in p["rutas"]:
+            specialist = {"akeeni": ("akeeni", "xsto"), "seiko_mx": ("seiko", "srpk", "srpe", "sbsa")}
+            if m in specialist and "tiendas" not in args and not any(
+                    token in q.casefold() for token in specialist[m] for q in p["consultas"]):
+                continue
             if m in sources:
-                jobs.extend((m, MARKETS[m].discovery(q), "search") for q in p["consultas"])
+                for query in p["consultas"]:
+                    route = MARKETS[m].discovery(query)
+                    if route.startswith("https://"):
+                        jobs.append((m, route, "search"))
     # Round-robin by query depth so alternatives do not exhaust the first store.
     jobs = list(dict.fromkeys(jobs))
     from itertools import zip_longest
@@ -147,7 +159,7 @@ def metrics(args):
 
 
 REGISTRY = {
-    "planificar_busqueda": (catalog.plan, SEARCH, "Busca en el historial local y prepara rutas por tienda para varios productos, referencias o descripciones. Sin red.", False),
+    "planificar_busqueda": (plan_read_only, SEARCH, "Busca en el historial local y prepara rutas por tienda para varios productos, referencias o descripciones. Sin red.", False),
     "buscar_lote": (search, SEARCH, "Descubre en el catálogo y amplía con fuentes localmente autorizadas. Devuelve cobertura y rutas externas.", True),
     "incorporar_fichas": (catalog.ingest, obj({"fuente": string(80), "fichas": arr(OFFER, 100)}, ["fuente","fichas"]),
                           "Incorpora enlaces u observaciones de Shop, ChatGPT, TinyFish u otra fuente al catálogo privado. Evidencia externa pendiente.", False),
@@ -162,7 +174,7 @@ REGISTRY = {
 
 
 def definitions():
-    read_only = {"comparar_costos", "historial_precios", "metricas_buenfin"}
+    read_only = {"planificar_busqueda", "comparar_costos", "historial_precios", "metricas_buenfin"}
     return [{"name": name, "description": desc,"inputSchema": schema,
              "annotations": {"readOnlyHint": name in read_only, "destructiveHint": False, "openWorldHint": network}}
             for name, (_, schema, desc, network) in REGISTRY.items()]
@@ -172,4 +184,3 @@ def call(name, args):
     fn, schema, _, _ = REGISTRY[name]
     validate(args, schema)
     return fn(args)
-

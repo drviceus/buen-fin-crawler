@@ -44,4 +44,3 @@ def parse(body, stage, requested):
             row["stock"] = "desconocido"
         rows.append(row)
     return rows
-

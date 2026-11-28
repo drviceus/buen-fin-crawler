@@ -14,6 +14,8 @@ import catalog
 import commerce_tools as tools
 import live_sources as live
 import woo_public
+import shopify_public
+from import_legacy import import_report
 from landed_cost import quote
 from login_tunnel import plist
 from marketplaces import MARKETS, identity, listing
@@ -123,7 +125,7 @@ class Commerce(unittest.TestCase):
         offer = {"@type":"Offer","url":URL,"price":20,"priceCurrency":"USD","availability":"https://schema.org/InStock"}
         p = {"@type":"Product","name":"XSTO","offers":[dict(offer, url=URL+"?variant=2"),offer]}
         html = '<script type="application/ld+json">'+json.dumps(p)+'</script>'
-        self.assertEqual(len(live.details(html,URL)),1)
+        self.assertEqual({r["url"] for r in live.details(html,URL)}, {URL,URL+"?variant=2"})
         self.assertEqual(live.details(html,URL+"?variant=3"),[])
 
     def test_no_http_without_permission_or_trusted_host(self):
@@ -160,8 +162,38 @@ class Commerce(unittest.TestCase):
         with self.assertRaises(ValueError):
             call("planificar_busqueda",{"productos":[{}]})
 
+    def test_shopify_exact_variant(self):
+        html = '<meta property="og:price:currency" content="MXN">'
+        data = {"handle":"srpk87","title":"SRPK87","vendor":"Seiko",
+                "variants":[{"sku":"SRPK87","id":123,"available":False,"price":1011000}]}
+        url = "https://seikomexico.com/products/srpk87"
+        r = shopify_public.variants(html,json.dumps(data),url)[0]
+        self.assertEqual((r["modelo"],r["precio"],r["stock"]),("SRPK87","10110.00","agotado"))
+        self.assertEqual(shopify_public.variants(html,json.dumps(data),url+"?variant=2"),[])
+        self.assertEqual(shopify_public.variants("",json.dumps(data),url),[])
+
+    def test_legacy_import_is_dated_pending(self):
+        with catalog.database() as c:
+            r = import_report({"observedAt":"2025-01-01","offers":[{"url":URL,"model":"XSTO","stock":"in"}]}, c)
+        self.assertEqual(r["aceptadas"],1)
+        self.assertEqual(self.read()[0]["estado"],"pendiente")
+        self.assertTrue(self.read()[0]["fecha"].startswith("2025-01-01"))
+
+    def test_concurrent_retry(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            keys = list(pool.map(lambda _: self.add(BASE)[0], range(6)))
+        self.assertEqual(len(set(keys)),1)
+        self.assertEqual(len(call("historial_precios",{"id":keys[0]})["observaciones"]),1)
+
+    def test_unknown_size_and_variant_are_pending(self):
+        with catalog.database() as c:
+            catalog.record(c,dict(BASE,modelo="3XM02534_001"),"ficha_local",True)
+        rows = self.read({"modelo":"3XM02534","caracteristicas":"talla S"})
+        self.assertEqual(rows[0]["estado"],"pendiente")
+        self.assertIn("variante_por_confirmar",rows[0]["senales"])
+
     def test_launchd_no_secrets(self):
         value = plistlib.loads(plistlib.dumps(plist(Path("/bin/false"),Path("/tmp/profile.yaml"))))
         self.assertNotIn("EnvironmentVariables", value)
         self.assertEqual(value["ProgramArguments"][-1],"/tmp/profile.yaml")
-

@@ -1,6 +1,6 @@
-"""Read-only BuenFin MCP bridge (stdio, Python 3.9+, no new dependencies).
+"""BuenFin MCP bridge (stdio, Python 3.9+).
 The tunnel authenticates the caller. Never expose this server through an
-unauthenticated public transport. Only the fixed crawler command is allowed.
+unauthenticated public transport. The catalog and price history are private to this Mac.
 """
 import datetime
 import json

@@ -45,6 +45,21 @@ def database():
         CREATE INDEX IF NOT EXISTS performance_at ON performance(at);
         """)
         with conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS catalog_meta (name TEXT PRIMARY KEY)")
+            if not conn.execute("SELECT 1 FROM catalog_meta WHERE name='substring_index'").fetchone():
+                try:
+                    conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS offer_fts USING fts5(words, content='offer',content_rowid='rowid',tokenize='trigram')")
+                except sqlite3.OperationalError as exc:
+                    if "tokenizer" not in str(exc) and "no such module" not in str(exc):
+                        raise
+                else:
+                    if conn.execute("INSERT OR IGNORE INTO catalog_meta VALUES ('substring_index')").rowcount:
+                        conn.execute("INSERT INTO offer_fts(offer_fts) VALUES ('rebuild')")
+                        conn.execute("""CREATE TRIGGER offer_insert AFTER INSERT ON offer BEGIN
+                                      INSERT INTO offer_fts(rowid,words) VALUES(new.rowid,new.words); END""")
+                        conn.execute("""CREATE TRIGGER offer_update AFTER UPDATE OF words ON offer BEGIN
+                                      INSERT INTO offer_fts(offer_fts,rowid,words) VALUES('delete',old.rowid,old.words);
+                                      INSERT INTO offer_fts(rowid,words) VALUES(new.rowid,new.words); END""")
             yield conn
     finally:
         conn.close()
@@ -91,13 +106,20 @@ def view(row, target=None):
         actual, wanted = r.get("modelo", ""), target["modelo"]
         compact = lambda s: re.sub(r"[\s-]", "", fold(s))
         if actual and compact(actual) != compact(wanted):
-            r["senales"].append("modelo_distinto")
+            variants = fold(actual).startswith(fold(wanted) + "_") or fold(actual).startswith(fold(wanted) + "-")
+            r["senales"].append("variante_por_confirmar" if variants else "modelo_distinto")
         elif not actual:
             r["senales"].append("modelo_pendiente")
         else:
             r["referencia_exacta"] = True
     if target and target.get("marca") and fold(r.get("marca", "")) != fold(target["marca"]):
         r["senales"].append("marca_distinta" if r.get("marca") else "marca_pendiente")
+    if target:
+        evidence = fold(" ".join(str(r.get(k, "")) for k in ("titulo", "marca", "modelo", "referencia",
+                                                             "variante", "caracteristicas", "categoria", "condicion", "url")))
+        for field in ("descripcion", "referencia", "caracteristicas", "categoria"):
+            if target.get(field) and not all(t in evidence for t in fold(target[field]).split()):
+                r["senales"].append(field + "_pendiente")
     if r.get("stock") in OUT or {"marca_distinta", "modelo_distinto"}.intersection(r["senales"]):
         r["estado"] = "descartada"
     elif (r["comprobada"] and 0 <= time.time() - at < FRESH and r.get("stock") == "disponible"
@@ -108,18 +130,28 @@ def view(row, target=None):
 
 def queries(target):
     base = " ".join(target[k] for k in ("marca", "modelo", "descripcion", "categoria", "caracteristicas", "referencia") if target.get(k))
-    return list(dict.fromkeys(x for x in [base, *target.get("alternativas", [])] if x))
+    variants = [base, *target.get("alternativas", [])]
+    if target.get("marca"):
+        variants.extend(target.get(k) for k in ("modelo", "referencia", "descripcion"))
+    return list(dict.fromkeys(x for x in variants if x))
 
 
 def lookup(conn, target, markets, limit, offset=0):
     words = list(dict.fromkeys(w for q in queries(target) for w in fold(q).split()))[:40]
+    substantive = [w for w in words if len(w) > 1 or not w.isascii()]
+    words = substantive or words
     if not words:
         raise ValueError("Indica una descripción, una referencia o palabras clave.")
     score = " + ".join("(instr(words, ?) > 0)" for _ in words)
     placeholders = ",".join("?" for _ in markets)
-    sql = f"""SELECT *, ({score}) AS relevance FROM offer WHERE market IN ({placeholders})
+    index_clause = ""
+    index_values = []
+    if min(map(len, words)) >= 3 and conn.execute("SELECT 1 FROM catalog_meta WHERE name='substring_index'").fetchone():
+        index_clause = "AND rowid IN (SELECT rowid FROM offer_fts WHERE offer_fts MATCH ?)"
+        index_values = [" OR ".join('"' + w.replace('"', '""') + '"' for w in words)]
+    sql = f"""SELECT *, ({score}) AS relevance FROM offer WHERE market IN ({placeholders}) {index_clause}
               AND relevance > 0 ORDER BY relevance DESC, at DESC, id LIMIT ? OFFSET ?"""
-    rows = conn.execute(sql, [*words, *markets, limit + 1, offset]).fetchall()
+    rows = conn.execute(sql, [*words, *markets, *index_values, limit + 1, offset]).fetchall()
     return [view(row, target) for row in rows[:limit]], len(rows) > limit
 
 
@@ -155,4 +187,3 @@ def history(args):
         rows = c.execute("SELECT at,payload FROM observation WHERE id=? ORDER BY at DESC, rowid DESC LIMIT ?",
                          (args["id"], args.get("limite", 20))).fetchall()
     return {"observaciones": [view(r) for r in rows]}
-
