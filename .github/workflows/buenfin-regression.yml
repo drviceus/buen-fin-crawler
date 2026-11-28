@@ -1,0 +1,22 @@
+name: BuenFin offline regression
+on:
+  pull_request:
+    branches: [buenfin-0.3.1]
+permissions:
+  contents: read
+concurrency:
+  group: buenfin-regression-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  test:
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -v
+      - run: python -m compileall -q scripts tests
