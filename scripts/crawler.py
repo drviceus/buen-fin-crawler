@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Local, zero paid API crawler. Public pages only; stops on access controls."""
-import argparse, json, re, shutil, time, os
+import argparse, json, re, shutil, time, os, unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote_plus, urljoin, urlsplit, urlunsplit
@@ -41,6 +41,16 @@ def model_match(value, models):
         token=re.sub(r'[^A-Z0-9]','',model.upper())
         if token and re.search(re.escape(token)+r'(?:[KJ][12])?(?![0-9])',compact): return True
     return False
+
+def brand_tokens(value):
+    folded=unicodedata.normalize('NFKD',str(value or '').casefold())
+    return re.findall(r'[a-z0-9]+',''.join(c for c in folded if not unicodedata.combining(c)))
+
+def brand_matches(observed, expected):
+    # Brand metadata is separate from a compatibility claim in the title.
+    actual, wanted=brand_tokens(observed),brand_tokens(expected)
+    if not actual or not wanted: return None
+    return any(actual[i:i+len(wanted)]==wanted for i in range(len(actual)-len(wanted)+1))
 
 def title_relevant(title, include=None, exclude=None):
     return (not include or bool(re.search(include,title,re.I))) and (not exclude or not re.search(exclude,title,re.I))
@@ -169,7 +179,7 @@ def parse_detail(html,url,store,models):
     condition=str(offers.get('itemCondition','')); condition='used' if 'used' in condition.lower() else 'new' if 'new' in condition.lower() else 'unknown'
     exact=model_match(title+' '+json.dumps(attrs,ensure_ascii=False),models)
     flags=[]
-    if brand and str(brand).lower().strip() in ('as described','genérica','generica','generic','unbranded'): flags.append('marca genérica o no acreditada')
+    if brand and str(brand).lower().strip() in ('as described','genérica','generica','genérico','generico','generic','unbranded'): flags.append('marca genérica o no acreditada')
     model_fields=[v for k,v in attrs.items() if k.lower() in ('model','modelo','modelo alfanumérico','mpn','modelo detallado')]
     if model_fields and not any(model_match(v,models) for v in model_fields): flags.append('modelo de ficha no coincide')
     if condition=='used': flags.append('usado')
@@ -279,9 +289,15 @@ def run(args):
                             event['reported_url']=r['url']
                             if url_source=='constructed_asin':
                                 r['flags'].append('enlace construido sin href de Amazon')
+                        brand_match=brand_matches(r.get('brand'),args.brand)
+                        r['brand_match']=brand_match
+                        if brand_match is False:
+                            r['flags'].append('marca de ficha no coincide')
+                        elif brand_match is None:
+                            r['flags'].append('marca de ficha no confirmada')
                         if not title_relevant(r['title'],args.title_include,args.title_exclude):
                             r['flags'].append('tipo de producto no coincide')
-                        if r['match'] and r['price'] is not None and not any(f in r['flags'] for f in ('tipo de producto no coincide','enlace construido sin href de Amazon','ASIN final no coincide','botón de compra no confirmado')):
+                        if r['match'] and r['price'] is not None and not any(f in r['flags'] for f in ('tipo de producto no coincide','marca de ficha no coincide','marca de ficha no confirmada','marca genérica o no acreditada','modelo de ficha no coincide','enlace construido sin href de Amazon','ASIN final no coincide','botón de compra no confirmado')):
                             event['result']='ok'
                         else:
                             event['result']='unverified_detail'
@@ -319,7 +335,7 @@ def run(args):
                 for card in matches[:args.max_details]:
                     inspect(card['url'],'search',card.get('url_source','store_href'))
         ctx.close(); browser.close()
-    eligible=[r for r in results if r['match'] and r['stock'] is True and r['price'] is not None and not any(f in r['flags'] for f in ('marca genérica o no acreditada','modelo de ficha no coincide','usado','tipo de producto no coincide','enlace construido sin href de Amazon','ASIN final no coincide','botón de compra no confirmado'))]
+    eligible=[r for r in results if r['match'] and r['stock'] is True and r['price'] is not None and not any(f in r['flags'] for f in ('marca genérica o no acreditada','marca de ficha no coincide','marca de ficha no confirmada','modelo de ficha no coincide','usado','tipo de producto no coincide','enlace construido sin href de Amazon','ASIN final no coincide','botón de compra no confirmado'))]
     eligible.sort(key=lambda r:(r['total_before_unconfirmed_taxes'] is None,r['total_before_unconfirmed_taxes'] or r['price']))
     report=dict(guard=guard.status(),checked_at=now(),brand=args.brand,models=args.models,stores=args.stores,paid_api_calls=0,results=results,candidates=eligible,discovered=discovered,audit=audit,coverage={s:('incomplete' if s in store_halted or any(a['store']==s and a['result']!='ok' for a in audit) else 'attempted') for s in args.stores})
     Path(args.output).write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf8')
