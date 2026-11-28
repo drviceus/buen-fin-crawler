@@ -19,7 +19,7 @@ ALIASES = {"carteras":"cartera","billetera":"cartera","wallets":"wallet","corbat
 JP = {"amazon_jp","rakuten","yahoo_shopping","yahoo_auctions","yahoo_flea","mercari","rakuma","shinei","kakaku","seiko_jp"}
 EN = {"otaa","tie_store","frederick_thomas","amazon_us","ebay","aliexpress","akeeni","nordstrom","shopify","independiente","buyee","zenmarket"}
 FAMILIES = {"accesorio":r"phone mount|phone stand|soporte (?:de|para) (?:telefono|celular)|funda para|ケースのみ",
-            "consumible":r"ink bottle|ink cartridge|botella de tinta|cartucho|tinta para|トナー|インクカートリッジ",
+            "consumible":r"ink bottle|ink cartridge|botella de tinta|cartucho|tinta para|kit (?:de )?(?:[0-9]+ )?tintas?\\b|\\btintas? (?:gi[- ]?\\d+|g\\d+|(?:negra|magenta|cian|amarilla) (?:de )?\\d+)|トナー|インクカートリッジ",
             "repuesto":r"replacement (?:for|part)|repuesto para|pieza de repuesto|交換用",
             "accesorio_textil":r"帯締め|帯留め|obijime|tie clip|alfiler de corbata",
             "compatible":r"compatible (?:con|with|para)"}
@@ -73,6 +73,30 @@ def queries(t, market=None):
     if not primary and local:
         phrases = [" ".join(filter(None,(brand,local))), local, *t.get("alternativas",[]), *phrases]
     return list(dict.fromkeys(s.strip() for s in phrases if s.strip()))
+
+
+
+# Specialised storefronts cannot supply unrelated brands/categories. General
+# marketplaces remain eligible; unknown intent is not silently excluded.
+def market_relevant(target, market):
+    rules = {
+        "akeeni": (("akeeni",), r"\bxsto\b|\bwallet\b"),
+        "seiko_mx": (("seiko",), r"\b(?:seiko|srp[a-z]?\d+|sbsa\d+|watch)\b"),
+        "seiko_jp": (("seiko",), r"\b(?:seiko|srp[a-z]?\d+|sbsa\d+|watch)\b"),
+        "canon_mx": (("canon",), r"\b(?:canon|printer|pixma|megatank|g\d{4})\b"),
+        "otaa": (("otaa",), r"\b(?:tie|necktie|bow tie)\b"),
+        "tie_store": (("the tie store","tie store"), r"\b(?:tie|necktie|bow tie)\b"),
+        "frederick_thomas": (("frederick thomas",), r"\b(?:tie|necktie|bow tie)\b"),
+    }
+    if market not in rules:
+        return True
+    brands, regex = rules[market]
+    brand = fold(target.get("marca", "")).strip()
+    if brand:
+        return brand in brands
+    facts = translate(" ".join(target.get(k,"") for k in
+                      ("modelo","referencia","descripcion","categoria","caracteristicas")), "en")
+    return not facts or bool(re.search(regex, facts))
 
 
 def classify(r,t):
