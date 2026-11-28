@@ -10,6 +10,16 @@ def detail(title='Seiko SRPK87', brand='Seiko', model='SRPK87', price=8110, avai
     if ship is not None:p['offers']['shippingDetails']={'shippingRate':{'value':ship,'currency':'MXN'}}
     return '<html><head><script type="application/ld+json">'+json.dumps(p)+'</script></head><body><h1>'+title+'</h1></body></html>'
 class Tests(unittest.TestCase):
+    def test_brand_match_structured_metadata(self):
+        self.assertTrue(brand_matches('Canon Inc.', 'Canon'))
+        self.assertTrue(brand_matches('SEIKO', 'Seiko'))
+        self.assertFalse(brand_matches('Ryscom', 'Canon'))
+        self.assertFalse(brand_matches('Genérico', 'Canon'))
+        self.assertIsNone(brand_matches(None, 'Canon'))
+        self.assertFalse(brand_matches('Canonical', 'Canon'))
+    def test_generic_masculine_brand(self):
+        r=parse_detail(detail(title='Tinta para Canon G3170',brand='Genérico',model='G3170'),AMZ,'amazon',['G3170'])
+        self.assertIn('marca genérica o no acreditada',r['flags'])
     def test_price_formats(self):
         self.assertEqual(amount('$8,110.00'),8110); self.assertEqual(amount('3.669,14'),3669.14)
     def test_model(self):
