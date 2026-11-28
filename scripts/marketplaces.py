@@ -1,0 +1,83 @@
+"""Regional discovery and offer URL adapters. No network calls on import."""
+import re
+from dataclasses import dataclass
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
+
+
+@dataclass(frozen=True)
+class Market:
+    key: str
+    domain: str
+    path: str
+    search: str = ""
+
+    def discovery(self, query):
+        if self.search:
+            return self.search.format(q=quote(query, safe=""))
+        return "site:" + self.domain + " " + query
+
+
+AMAZON = r"/(?:dp|gp/product)/[A-Z0-9]{10}(?:/|$)"
+MARKETS = {m.key: m for m in (
+    Market("amazon_mx", "amazon.com.mx", AMAZON, "https://www.amazon.com.mx/s?k={q}"),
+    Market("amazon_us", "amazon.com", AMAZON, "https://www.amazon.com/s?k={q}"),
+    Market("amazon_jp", "amazon.co.jp", AMAZON, "https://www.amazon.co.jp/s?k={q}"),
+    Market("mercadolibre", "mercadolibre.com.mx", r"/(?:p/MLM\d+|MLM-\d+)", "https://listado.mercadolibre.com.mx/{q}"),
+    Market("liverpool", "liverpool.com.mx", r"/tienda/pdp/.+"),
+    Market("walmart", "walmart.com.mx", r"/ip/.+"),
+    Market("palacio", "elpalaciodehierro.com", r"/[^/]+\.html$"),
+    Market("coppel", "coppel.com", r"(?:/p/|-p[m]?[-/])[^/]+"),
+    Market("sears", "sears.com.mx", r"/producto/\d+"),
+    Market("costco", "costco.com.mx", r"/p/\d+"),
+    Market("cyberpuerta", "cyberpuerta.mx", r"/.+\.html$"),
+    Market("ebay", "ebay.com", r"/itm/(?:[^/]+/)?\d+(?:/|$)", "https://www.ebay.com/sch/i.html?_nkw={q}"),
+    Market("aliexpress", "aliexpress.com", r"/item/\d+\.html"),
+    Market("mercari", "jp.mercari.com", r"/(?:item/m\d+|shops/product/[\w-]+)", "https://jp.mercari.com/search?keyword={q}"),
+    Market("rakuten", "item.rakuten.co.jp", r"^/[^/]+/[^/]+/?$", "https://search.rakuten.co.jp/search/mall/{q}/"),
+    Market("rakuma", "item.fril.jp", r"^/[a-f0-9]{16,}/?$"),
+    Market("yahoo_shopping", "store.shopping.yahoo.co.jp", r"^/[^/]+/[^/]+\.html$", "https://shopping.yahoo.co.jp/search?p={q}"),
+    Market("yahoo_auctions", "auctions.yahoo.co.jp", r"/(?:jp/)?auction/[a-z]?\d+", "https://auctions.yahoo.co.jp/search/search?p={q}"),
+    Market("yahoo_flea", "paypayfleamarket.yahoo.co.jp", r"/item/[\w-]+"),
+    Market("kakaku", "kakaku.com", r"/item/[\w-]+"),
+    Market("shinei", "net-shinei.co.jp", r"/(?:item/detail(?:\.php)?|products/detail)(?:/|$)"),
+    Market("zenmarket", "zenmarket.jp", r"/(?:[\w-]+/)?(?:auction|item|product)\.aspx"),
+    Market("buyee", "buyee.jp", r"/item/(?:yahoo/auction/|[^/]+/)[^/]+"),
+    Market("akeeni", "akeeni.com", r"/products/[^/]+/?$", "https://akeeni.com/search?q={q}"),
+    Market("shopify", "myshopify.com", r"/products/[^/]+/?$"),
+)}
+TRACKING = {"tag", "ref", "ref_", "gclid", "fbclid", "qid", "sprefix", "crid", "dib", "dib_tag", "sr"}
+PUBLIC_KEYS = {"variant", "sku", "skuid", "item_id", "wid", "m", "smid", "seller", "sellerid",
+               "var", "th", "psc", "color", "size", "id", "code", "item", "itemcode", "quantity",
+               "sku_id", "offeringid", "variation", "variation_id", "pid", "c", "s", "shp", "page"}
+
+
+def listing(raw):
+    if not isinstance(raw, str) or len(raw) > 2048 or re.search(r"[\s\\\x00-\x1f]", raw):
+        raise ValueError("Enlace inválido.")
+    p = urlsplit(raw)
+    host = p.hostname or ""
+    if p.scheme != "https" or p.username is not None or p.password is not None or p.port is not None:
+        raise ValueError("Se requiere un enlace HTTPS público sin cuenta ni puerto.")
+    if not re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z]{2,24}", host) or host.endswith((".localhost", ".local", ".internal", ".test")):
+        raise ValueError("Dominio comercial inválido.")
+    market = next((m for m in MARKETS.values() if host == m.domain or host.endswith("." + m.domain)), None)
+    pairs = parse_qsl(p.query, keep_blank_values=True, max_num_fields=50)
+    public = []
+    for k, v in pairs:
+        if k.lower().startswith("utm_") or k.lower() in TRACKING:
+            continue
+        if k.lower() not in PUBLIC_KEYS:
+            raise ValueError("El enlace incluye parámetros no identificados. Usa la URL pública de la ficha.")
+        public.append((k, v))
+    url = urlunsplit(("https", host, p.path or "/", urlencode(sorted(public)), ""))
+    direct = bool(market and re.search(market.path, p.path, re.I))
+    return (market.key if market else "independiente"), url, direct
+
+
+def identity(url):
+    p = urlsplit(url)
+    asin = re.search(AMAZON, p.path, re.I)
+    if asin and any(p.hostname in (m.domain, "www." + m.domain) for m in MARKETS.values() if m.path == AMAZON):
+        return urlunsplit(("https", p.hostname.removeprefix("www."), "/dp/" + asin[0].strip("/").split("/")[-1].upper(), p.query, ""))
+    return url
+
