@@ -19,7 +19,7 @@ ALIASES = {"carteras":"cartera","billetera":"cartera","wallets":"wallet","corbat
 JP = {"amazon_jp","rakuten","yahoo_shopping","yahoo_auctions","yahoo_flea","mercari","rakuma","shinei","kakaku","seiko_jp"}
 EN = {"otaa","tie_store","frederick_thomas","amazon_us","ebay","aliexpress","akeeni","nordstrom","shopify","independiente","buyee","zenmarket"}
 FAMILIES = {"accesorio":r"phone mount|phone stand|soporte (?:de|para) (?:telefono|celular)|funda para|ケースのみ",
-            "consumible":r"ink bottle|ink cartridge|botella de tinta|cartucho|tinta para|kit (?:de )?(?:[0-9]+ )?tintas?\\b|\\btintas? (?:gi[- ]?\\d+|g\\d+|(?:negra|magenta|cian|amarilla) (?:de )?\\d+)|トナー|インクカートリッジ",
+            "consumible":r"ink bottle|ink cartridge|botella de tinta|cartucho|tinta para|kit (?:de )?(?:[0-9]+ )?tintas?\b|\btintas? (?:gi[- ]?\d+|g\d+|(?:negra|magenta|cian|amarilla) (?:de )?\d+)|トナー|インクカートリッジ",
             "repuesto":r"replacement (?:for|part)|repuesto para|pieza de repuesto|交換用",
             "accesorio_textil":r"帯締め|帯留め|obijime|tie clip|alfiler de corbata",
             "compatible":r"compatible (?:con|with|para)"}
@@ -136,7 +136,7 @@ def classify(r,t):
                 trusted_watch = (field == "categoria" and terms == ["watch"]
                     and r.get("fuente") == "ficha_local" and r.get("comprobada") is True
                     and r.get("tienda") == "seiko_mx" and actual == brand == "seiko"
-                    and exact and re.fullmatch(r"(?:srp[a-z]?\u005cd+|sbsa\u005cd+)[a-z0-9]*",fold(r.get("modelo","")))
+                    and exact and re.fullmatch(r"(?:srp[a-z]?\d+|sbsa\d+)[a-z0-9]*",fold(r.get("modelo","")))
                     and not any(x.startswith("tipo_") for x in signals))
                 if not trusted_watch:
                     signals.append(field+"_pendiente")
