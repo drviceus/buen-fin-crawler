@@ -41,6 +41,9 @@ def model_match(value, models):
         if token and re.search(re.escape(token)+r'(?:[KJ][12])?(?![0-9])',compact): return True
     return False
 
+def title_relevant(title, include=None, exclude=None):
+    return (not include or bool(re.search(include,title,re.I))) and (not exclude or not re.search(exclude,title,re.I))
+
 def canonical(url):
     p=urlsplit(url)
     if 'amazon.' in p.netloc:
@@ -183,7 +186,7 @@ def load_page(page,url,timeout):
     except BrowserError as e: return None,dict(url=url,result='network_error',reason=str(e).splitlines()[0])
 
 def run(args):
-    audit=[]; results=[]; seen=set(); store_halted=set()
+    audit=[]; results=[]; discovered=[]; seen=set(); store_halted=set()
     with sync_playwright() as p:
         path=os.environ.get('CHROMIUM_PATH') or shutil.which('chromium') or shutil.which('chromium-browser')
         browser=p.chromium.launch(headless=True,**({'executable_path':path} if path else {}))
@@ -200,7 +203,9 @@ def run(args):
                     print(f'[{store}] {model} detail: {event["result"]}',flush=True,file=__import__('sys').stderr)
                     if html and valid_domain(page.url,store):
                         r=parse_detail(html,page.url,store,[model])
-                        if r['match'] and r['price'] is not None:
+                        if not title_relevant(r['title'],args.title_include,args.title_exclude):
+                            r['flags'].append('tipo de producto no coincide')
+                        if r['match'] and r['price'] is not None and 'tipo de producto no coincide' not in r['flags']:
                             event['result']='ok'
                         else:
                             event['result']='unverified_detail'
@@ -228,18 +233,29 @@ def run(args):
                     print(f'[{store}] {model} page {i}: {len(cards)} cards, {len(exact)} matches',flush=True,file=__import__('sys').stderr)
                     if not cards: event['result']='unverified_search'
                     audit.append(event)
-                    matches.extend(exact)
+                    relevant=[x for x in exact if title_relevant(x['title'],args.title_include,args.title_exclude)]
+                    event.update(relevant_cards=len(relevant),excluded_type=len(exact)-len(relevant))
+                    discovered.extend(dict(x,store=store,model=model,type_match=title_relevant(x['title'],args.title_include,args.title_exclude)) for x in exact)
+                    matches.extend(relevant)
                     time.sleep(args.delay)
                     if not cards: break
+                matches=list({x['url']:x for x in matches if x['url'] not in seen}.values())
+                if len(matches)>args.max_details:
+                    audit.append(dict(store=store,model=model,stage='detail_budget',result='incomplete',remaining=len(matches)-args.max_details))
                 for card in matches[:args.max_details]:
                     inspect(card['url'],'search')
         ctx.close(); browser.close()
-    eligible=[r for r in results if r['match'] and r['stock'] is True and r['price'] is not None and not any(f in r['flags'] for f in ('marca genérica o no acreditada','modelo de ficha no coincide','usado'))]
+    eligible=[r for r in results if r['match'] and r['stock'] is True and r['price'] is not None and not any(f in r['flags'] for f in ('marca genérica o no acreditada','modelo de ficha no coincide','usado','tipo de producto no coincide'))]
     eligible.sort(key=lambda r:(r['total_before_unconfirmed_taxes'] is None,r['total_before_unconfirmed_taxes'] or r['price']))
-    report=dict(checked_at=now(),brand=args.brand,models=args.models,stores=args.stores,paid_api_calls=0,results=results,candidates=eligible,audit=audit,coverage={s:('incomplete' if s in store_halted or any(a['store']==s and a['result']!='ok' for a in audit) else 'attempted') for s in args.stores})
+    report=dict(checked_at=now(),brand=args.brand,models=args.models,stores=args.stores,paid_api_calls=0,results=results,candidates=eligible,discovered=discovered,audit=audit,coverage={s:('incomplete' if s in store_halted or any(a['store']==s and a['result']!='ok' for a in audit) else 'attempted') for s in args.stores})
     Path(args.output).write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf8')
-    print(json.dumps(dict(results=len(results),candidates=len(eligible),coverage=report['coverage'],audit=audit,paid_api_calls=0),ensure_ascii=False,indent=2))
+    print(json.dumps(dict(results=len(results),candidates=len(eligible),coverage=report['coverage'],offers=[{k:r[k] for k in ('title','url','seller','price','currency','shipping','total_before_unconfirmed_taxes','stock','condition','flags')} for r in eligible],audit=audit,paid_api_calls=0),ensure_ascii=False,indent=2))
 
 def main():
-    p=argparse.ArgumentParser(); p.add_argument('--brand',required=True); p.add_argument('--models',nargs='+',required=True); p.add_argument('--stores',nargs='+',choices=STORES,default=['amazon','mercadolibre','liverpool','walmart','palacio']); p.add_argument('--pages',type=int,default=2); p.add_argument('--max-details',type=int,default=10); p.add_argument('--timeout',type=int,default=10); p.add_argument('--delay',type=float,default=1.5); p.add_argument('--output',default='resultados.json'); p.add_argument('--seed-file',type=Path); args=p.parse_args(); args.seeds=json.loads(args.seed_file.read_text(encoding='utf8')) if args.seed_file else []; run(args)
+    p=argparse.ArgumentParser(); p.add_argument('--brand',required=True); p.add_argument('--models',nargs='+',required=True); p.add_argument('--stores',nargs='+',choices=STORES,default=['amazon','mercadolibre','liverpool','walmart','palacio']); p.add_argument('--pages',type=int,default=2); p.add_argument('--max-details',type=int,default=10); p.add_argument('--timeout',type=int,default=10); p.add_argument('--delay',type=float,default=1.5); p.add_argument('--output',default='resultados.json'); p.add_argument('--seed-file',type=Path); p.add_argument('--title-include',help='Optional case-insensitive title regex for requested product type'); p.add_argument('--title-exclude',help='Optional case-insensitive title regex for unwanted product types'); args=p.parse_args();
+    for pattern in (args.title_include,args.title_exclude):
+        if pattern:
+            try: re.compile(pattern)
+            except re.error as e: p.error(str(e))
+     args.seeds=json.loads(args.seed_file.read_text(encoding='utf8')) if args.seed_file else []; run(args)
 if __name__=='__main__': main()
