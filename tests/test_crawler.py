@@ -23,6 +23,13 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(cards),1)
         self.assertEqual(cards[0]['title'],'Canon G3170 multifuncional')
         self.assertTrue(model_match(cards[0]['title'],['G3170']))
+    def test_product_type(self):
+        include='impresora|multifuncional'
+        exclude='compatible con Canon|compatible para Canon|botella de tinta|tinta para impresora|cartucho|cabezal|tanque de mantenimiento|kit de tintas'
+        self.assertTrue(title_relevant('Canon Impresora Multifuncional Wi-Fi G3170 de Tanque de tintas',include,exclude))
+        self.assertFalse(title_relevant('Ryscom Tinta para Impresora Compatible con Canon Pixma G3170',include,exclude))
+        self.assertFalse(title_relevant('Canon Botella de Tinta GI-11 Amarilla para G3170',include,exclude))
+        self.assertTrue(title_relevant('Canon Botella de Tinta GI-11 para G3170'))
     def test_ml_search(self):
         html='<a class="poly-component__title" href="'+ML+'">Seiko SRPK87</a>'
         self.assertEqual(parse_search(html,ML,'mercadolibre')[0]['url'],ML)
