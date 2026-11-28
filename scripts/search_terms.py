@@ -130,7 +130,16 @@ def classify(r,t):
         if t.get(field):
             terms = translate(t[field],"en").split()
             if any(not re.search(pattern(w),evidence) for w in terms if w not in {"de","para","the","talla","size"}):
-                signals.append(field+"_pendiente")
+                # The first-party Seiko catalogue uses bare references as
+                # titles. Infer only the known watch class, never a size,
+                # material, suffix or other requested characteristic.
+                trusted_watch = (field == "categoria" and terms == ["watch"]
+                    and r.get("fuente") == "ficha_local" and r.get("comprobada") is True
+                    and r.get("tienda") == "seiko_mx" and actual == brand == "seiko"
+                    and exact and re.fullmatch(r"(?:srp[a-z]?\u005cd+|sbsa\u005cd+)[a-z0-9]*",fold(r.get("modelo","")))
+                    and not any(x.startswith("tipo_") for x in signals))
+                if not trusted_watch:
+                    signals.append(field+"_pendiente")
     # For an accessory request a product with the same model can be relevant;
     # only an explicitly incompatible product class counts as a false positive.
     known_target = any(re.search(pattern(w),translate(request,"en")) for w in ("wallet","printer","watch","sneakers","tie","hoodie","clothing"))
