@@ -4,6 +4,8 @@ import re
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
+import woo_public
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -17,6 +19,7 @@ from store_guard import StoreGuard
 
 AGENT = "BuenFin/0.3"
 GROUP = {"amazon_mx": "amazon", "amazon_us": "amazon", "amazon_jp": "amazon"}
+READS = ContextVar("reads", default=0)
 MAX_BYTES = 2_000_000
 
 
@@ -45,7 +48,7 @@ def read(url, token=None):
 def allowed():
     config = catalog.DATA / "fuentes.json"
     if not config.exists():
-        return set()
+        return {"akeeni"}
     values = json.loads(config.read_text())["lectura_autorizada"]
     if not isinstance(values, list) or any(k not in MARKETS and k != "ml_api" for k in values):
         raise ValueError("Configuración de fuentes inválida.")
@@ -58,6 +61,7 @@ def access(guard, group, url, token=None):
         return None, denial
     event = {"result": "network_error"}
     try:
+        READS.set(READS.get() + 1)
         body, event = read(url, token)
         if body and not token and "<" in body[:1024]:
             page = BeautifulSoup(body, "html.parser")
@@ -96,7 +100,7 @@ def permitted(guard, group, url):
             if re.match(expr + ("$" if end else ""), path):
                 return {"result": "robots_denegado"}
     rate = rules.request_rate(AGENT)
-    if not rules.can_fetch(AGENT, url) or (rules.crawl_delay(AGENT) or 0) > 5 or (rate and rate.seconds/rate.requests > 5):
+    if not rules.can_fetch(AGENT, url) or (rules.crawl_delay(AGENT) or 0) > 5 or (rate and (rate.requests <= 0 or rate.seconds/rate.requests > 5)):
         return {"result": "robots_denegado"}
     return None
 
@@ -104,13 +108,12 @@ def permitted(guard, group, url):
 def trusted_host(market, url):
     # No caller-defined origin ever reaches the network. Shared storefront
     # domains and independent shops enter via external evidence only.
+    if market == "shopify":
+        return False
     domain = MARKETS[market].domain
-    return market != "shopify" and urlsplit(url).hostname in {domain, "www." + domain, "articulo.mercadolibre.com.mx",
-            "listado.mercadolibre.com.mx", "search.rakuten.co.jp", "shopping.yahoo.co.jp"} and (
-            urlsplit(url).hostname in {domain, "www."+domain} or
-            market == "mercadolibre" and urlsplit(url).hostname in {"articulo.mercadolibre.com.mx", "listado.mercadolibre.com.mx"} or
-            market == "rakuten" and urlsplit(url).hostname == "search.rakuten.co.jp" or
-            market == "yahoo_shopping" and urlsplit(url).hostname == "shopping.yahoo.co.jp")
+    extra = {"mercadolibre": {"articulo.mercadolibre.com.mx", "listado.mercadolibre.com.mx"},
+             "rakuten": {"search.rakuten.co.jp"}, "yahoo_shopping": {"shopping.yahoo.co.jp"}}
+    return urlsplit(url).hostname in {domain, "www." + domain} | extra.get(market, set())
 
 
 def cards(html, base, market):
@@ -227,22 +230,25 @@ def run_one(guard, enabled, market, url, stage):
     hit = guard.cached(group, stage, key)
     if hit:
         return hit[0]["rows"], {"result": "cache", "observado": hit[0]["at"]}
+    woo = woo_public.endpoint(stage, url) if market == "akeeni" else None
     if api:
         token = ml_token()
         if not token:
             return [], {"result": "pendiente_credencial"}
         body, event = access(guard, group, "https://api.mercadolibre.com/items/" + api, token)
     else:
-        denial = permitted(guard, group, url)
+        denial = permitted(guard, group, woo or url)
         if denial:
             return [], denial
-        body, event = access(guard, group, url)
+        body, event = access(guard, group, woo or url)
     if body is None:
-        if stage == "detail" and event.get("status") in (404, 410):
+        if stage == "detail" and not woo and event.get("status") in (404, 410):
             return [{"url": url, "stock": "eliminado"}], dict(event, observado=time.time())
         return [], event
     if api:
         rows = ml_rows(body, api)
+    elif woo:
+        rows = woo_public.parse(body, stage, url)
     elif stage == "detail":
         rows = details(body, url)
     else:
@@ -265,6 +271,7 @@ def batch(jobs):
         reports = []
         for market, url, stage in group:
             start = time.monotonic()
+            READS.set(0)
             try:
                 rows, event = run_one(guard, enabled, market, url, stage)
                 with catalog.database() as c:
@@ -280,9 +287,9 @@ def batch(jobs):
                 event, ids = {"result": "respuesta_invalida"}, []
             elapsed = round(time.monotonic() - start, 3)
             with catalog.database() as c:
-                c.execute("INSERT INTO performance VALUES (?,?,?,?,?)", (market,time.time(),event["result"],elapsed,len(ids)))
+                c.execute("INSERT INTO performance(market,at,result,seconds,hits,requests) VALUES (?,?,?,?,?,?)", (market,time.time(),event["result"],elapsed,len(ids),READS.get()))
             reports.append({"tienda": market, "url": url, "etapa": stage, "resultado": event["result"],
-                            "segundos": elapsed, "ids": list(dict.fromkeys(ids))})
+                            "segundos": elapsed, "consultas_http": READS.get(), "ids": list(dict.fromkeys(ids))})
         return reports
 
     with ThreadPoolExecutor(max_workers=3) as pool:

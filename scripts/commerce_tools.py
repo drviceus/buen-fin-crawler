@@ -78,7 +78,7 @@ FX = obj({"mxn_por_unidad": MONEY, "fecha": string(10)}, ["mxn_por_unidad", "fec
 
 def search(args):
     from live_sources import allowed, batch
-    preliminary = catalog.plan(args)
+    preliminary = catalog.plan(args, log=False)
     sources = allowed()
     jobs = []
     for p in preliminary["productos"]:
@@ -95,7 +95,7 @@ def search(args):
         by_source.setdefault(job[0], []).append(job)
     ordered = [j for row in zip_longest(*by_source.values()) for j in row if j]
     reports = batch(ordered[:6]) if ordered else []
-    final = catalog.plan(args) if reports else preliminary
+    final = catalog.plan(args)
     return {"productos": final["productos"], "cobertura": reports, "consultas_de_fuente_pendientes": max(0,len(jobs)-6),
             "llamadas_de_pago": 0}
 
@@ -138,7 +138,7 @@ def metrics(args):
     with catalog.database() as c:
         since = time.time()-86400
         stats = c.execute("""SELECT market AS tienda, result AS resultado, COUNT(*) AS operaciones,
-              SUM(hits) AS observaciones, ROUND(SUM(seconds),3) AS segundos FROM performance
+              SUM(hits) AS observaciones, SUM(requests) AS consultas_http, ROUND(SUM(seconds),3) AS segundos FROM performance
               WHERE at >= ? GROUP BY market,result""", (since,)).fetchall()
         searches = c.execute("SELECT at,request,hits FROM searches ORDER BY rowid DESC LIMIT 8").fetchall()
         n = c.execute("SELECT count(*) FROM offer").fetchone()[0]

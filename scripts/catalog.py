@@ -41,7 +41,7 @@ def database():
         CREATE INDEX IF NOT EXISTS observation_time ON observation(id,at DESC);
         CREATE INDEX IF NOT EXISTS offer_market ON offer(market);
         CREATE TABLE IF NOT EXISTS searches(at REAL, request TEXT, hits INTEGER);
-        CREATE TABLE IF NOT EXISTS performance(market TEXT, at REAL, result TEXT, seconds REAL, hits INTEGER);
+        CREATE TABLE IF NOT EXISTS performance(market TEXT, at REAL, result TEXT, seconds REAL, hits INTEGER, requests INTEGER DEFAULT 0);
         CREATE INDEX IF NOT EXISTS performance_at ON performance(at);
         """)
         with conn:
@@ -55,7 +55,7 @@ def record(conn, raw, source, verified=False, timestamp=None):
     r = dict(raw, url=url, fuente=source)
     for field in MONEY:
         if r.get(field) is not None:
-            r[field] = str(number(r[field]).normalize()) if number(r[field]) else "0"
+            r[field] = format(number(r[field]), "f")
     at = time.time() if timestamp is None else timestamp
     if r.get("observado"):
         when = datetime.fromisoformat(r["observado"].replace("Z", "+00:00"))
@@ -123,7 +123,7 @@ def lookup(conn, target, markets, limit, offset=0):
     return [view(row, target) for row in rows[:limit]], len(rows) > limit
 
 
-def plan(args):
+def plan(args, log=True):
     markets = list(dict.fromkeys(args.get("tiendas", list(MARKETS) + ["independiente"])))
     limit = args.get("limite", 8)
     offset = args.get("desplazamiento", 0)
@@ -136,9 +136,10 @@ def plan(args):
             found, more = lookup(c, target, markets, limit, offset)
             qs = queries(target)
             products.append({"producto": target, "consultas": qs, "observaciones": found, "hay_mas": more,
-                             "ampliacion": len(found) < limit,
+                             "ampliacion": sum(r["estado"] != "descartada" for r in found) < limit,
                              "rutas": {m: MARKETS[m].discovery(qs[0]) for m in priority if m in MARKETS}})
-        c.execute("INSERT INTO searches VALUES (?,?,?)", (time.time(), json.dumps(args, ensure_ascii=False),
+        if log:
+            c.execute("INSERT INTO searches VALUES (?,?,?)", (time.time(), json.dumps(args, ensure_ascii=False),
                                                           sum(len(p["observaciones"]) for p in products)))
     return {"productos": products, "consultas_de_red": 0, "origen": "catalogo_local"}
 
