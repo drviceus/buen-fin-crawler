@@ -22,6 +22,7 @@ def plist(binary, profile):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("action", choices=["render", "run"])
+    p.add_argument("--health-file",type=Path)
     p.add_argument("--bin", type=Path, default=Path("/opt/homebrew/bin/tunnel-client"))
     p.add_argument("--profile-file", type=Path, required=True)
     args = p.parse_args()
@@ -38,7 +39,10 @@ def main():
     if result.returncode or not result.stdout.strip():
         sys.exit("El llavero de inicio de sesión debe permitir leer la credencial BuenFin.Tunnel.")
     env["CONTROL_PLANE_API_KEY"] = result.stdout.strip()
-    os.execve(str(binary), [str(binary), "run", "--profile-file", str(profile)], env)
+    cmd = [str(binary), "run", "--profile-file", str(profile)]
+    if args.health_file:
+        cmd.extend(["--health.listen-addr","127.0.0.1:0","--health.url-file",str(args.health_file)])
+    os.execve(str(binary), cmd, env)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,7 @@
 """MCP contracts with the same validation on stdio and direct Python calls."""
 import re
+import sys
+import resource
 import time
 import catalog
 from landed_cost import quote
@@ -86,7 +88,18 @@ FX = obj({"mxn_por_unidad": MONEY, "fecha": string(10)}, ["mxn_por_unidad", "fec
 
 
 def plan_read_only(args):
-    return catalog.plan(args, log=False)
+    plan = catalog.plan(args, log=False)
+    for i, product in enumerate(plan["productos"]):
+        routes = []
+        for market in args.get("tiendas",list(MARKETS)+["independiente"]):
+            q = queries(product["producto"],market)[0]
+            prefix = "site:"+MARKETS[market].domain+" " if market in MARKETS else ""
+            key = catalog.signature([i,market,prefix+q])
+            routes.append(continuation.request_for({"id":key,"product":i,"market":market,
+                          "query":prefix+q,"state":"generada"},product["producto"]))
+        product["consultas_externas_muestra"] = routes[:4]
+        product["rutas_generadas"] = len(routes)
+    return plan
 
 
 def search(args):
@@ -140,6 +153,10 @@ def search(args):
 
 def verify(args):
     from live_sources import batch
+    run,task = args.get("continuacion"),args.get("tarea")
+    if bool(run)!=bool(task):
+        raise ValueError("Indica continuacion y tarea juntas.")
+    target = continuation.verification_target(run,task,args["urls"]) if run else args.get("producto")
     jobs, pending = [], []
     for raw in dict.fromkeys(args["urls"]):
         m, url, direct = listing(raw)
@@ -152,8 +169,11 @@ def verify(args):
         for report in reports:
             ids = report.get("ids", [])
             rows = [c.execute("SELECT * FROM offer WHERE id=?", (i,)).fetchone() for i in ids]
-            report["observaciones"] = [catalog.view(row, args.get("producto")) for row in rows if row]
-    return {"cobertura": reports}
+            report["observaciones"] = [catalog.view(row, target) for row in rows if row]
+    if run:
+        continuation.link_verification(run,task,reports)
+    comparable = [{"id":v["id"]} for r in reports for v in r["observaciones"] if v["estado"]=="verificada"]
+    return {"cobertura":reports,"siguiente_comparar_costos":{"ofertas":comparable} if comparable else None}
 
 
 def compare(args):
@@ -165,7 +185,7 @@ def compare(args):
                 raise ValueError("Publicación desconocida.")
             offer = catalog.view(row, args.get("producto"))
             costs = quote(offer, case.get("costos", {}), args.get("cambios", {}))
-            rows.append({"id": case["id"], "url": offer["url"], "estado": offer["estado"], **costs})
+            rows.append({"id": case["id"], "url": offer["url"], "estado": offer["estado"], "precio_publicado":offer.get("precio"), **costs})
     from decimal import Decimal
     rows.sort(key=lambda r: ({"verificada": 0, "pendiente": 1, "descartada": 2}[r["estado"]],
                              r["total_mxn"] is None, Decimal(r["total_mxn"] or 0)))
@@ -179,8 +199,17 @@ def metrics(args):
               SUM(hits) AS observaciones, SUM(requests) AS consultas_http, ROUND(SUM(seconds),3) AS segundos FROM performance
               WHERE at >= ? GROUP BY market,result""", (since,)).fetchall()
         searches = c.execute("SELECT at,request,hits FROM searches ORDER BY rowid DESC LIMIT 8").fetchall()
+        continuation.schema(c)
+        external = c.execute("""SELECT r.provider AS fuente,t.market AS tienda,count(*) AS consultas,
+                  sum(r.outcome='error') AS errores, round(sum(r.seconds),3) AS segundos_reportados,
+                  count(r.seconds) AS consultas_cronometradas FROM receipt031 r JOIN task031 t
+                  ON r.run=t.run AND r.task=t.id WHERE r.at>=? GROUP BY r.provider,t.market""",(since,)).fetchall()
         n = c.execute("SELECT count(*) FROM offer").fetchone()[0]
-    return {"publicaciones_unicas": n, "ultimas_24h": [dict(r) for r in stats],
+    usage = resource.getrusage(resource.RUSAGE_SELF)
+    return {"proceso_mcp":{"cpu_segundos":usage.ru_utime+usage.ru_stime,
+                           "memoria_pico_mib":round(usage.ru_maxrss/(1024**2 if sys.platform=="darwin" else 1024),2)},
+            "publicaciones_unicas": n, "ultimas_24h": [dict(r) for r in stats],
+            "consultas_externas_24h":[dict(r) for r in external],"costo_adicional_proveedores":0,
             "busquedas_recientes": [dict(r) for r in searches]}
 
 
@@ -192,7 +221,7 @@ SHOP_VARIANT = obj({"url":URL,"title":string(300),"id":string(180),"observado":s
     "availability":obj({"available":{"type":"boolean"}},["available"])},["url","title","id"])
 IMPORT = obj({"fuente":string(80),"fichas":arr(OFFER,100,0),"variantes_shop":arr(SHOP_VARIANT,100,0),
               "resultados_web":arr(WEB_HIT,100,0),"continuacion":string(32,"[0-9a-f]{32}"),"tarea":ID,
-              "resultado":option(["con_resultados","sin_resultados","error"]),"nota":string(300),
+              "resultado":option(["con_resultados","parcial","sin_resultados","error"]),"nota":string(300),"adjuntar_evidencia":{"type":"boolean"},
               "segundos":{"type":"number","minimum":0,"maximum":86400}},["fuente"])
 
 REGISTRY = {
@@ -200,7 +229,7 @@ REGISTRY = {
     "buscar_lote": (search, BATCH, "Descubre en el catálogo y amplía con fuentes localmente autorizadas. Devuelve cobertura y rutas externas.", True),
     "incorporar_fichas": (continuation.ingest, IMPORT,
                           "Incorpora enlaces u observaciones de Shop, ChatGPT, TinyFish u otra fuente al catálogo privado. Evidencia externa pendiente.", False),
-    "verificar_fichas": (verify, obj({"urls": arr(URL, 6), "producto": TARGET}, ["urls"]),
+    "verificar_fichas": (verify, obj({"urls": arr(URL, 6), "producto": TARGET,"continuacion":string(32,"[0-9a-f]{32}"),"tarea":ID}, ["urls"]),
                          "Consulta fichas permitidas y guarda evidencia fechada, variantes y cobertura.", True),
     "comparar_costos": (compare, obj({"ofertas": arr(obj({"id": ID,"costos": COSTS}, ["id"]), 50),
                        "producto": TARGET, "cambios": {"type": "object","additionalProperties":FX}}, ["ofertas"]),

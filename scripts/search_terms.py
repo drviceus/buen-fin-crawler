@@ -21,6 +21,7 @@ EN = {"amazon_us","ebay","aliexpress","akeeni","nordstrom","shopify","independie
 FAMILIES = {"accesorio":r"phone mount|phone stand|soporte (?:de|para) (?:telefono|celular)|funda para|ケースのみ",
             "consumible":r"ink bottle|ink cartridge|botella de tinta|cartucho|tinta para|トナー|インクカートリッジ",
             "repuesto":r"replacement (?:for|part)|repuesto para|pieza de repuesto|交換用",
+            "accesorio_textil":r"帯締め|帯留め|obijime|tie clip|alfiler de corbata",
             "compatible":r"compatible (?:con|with|para)"}
 
 
@@ -44,7 +45,11 @@ def translate(value, lang):
     replacements = {fold(word): row[index] for row in TERMS for word in row}
     replacements.update({key:replacements[val] for key,val in ALIASES.items()})
     regex = "|".join(pattern(k) for k in sorted(replacements,key=len,reverse=True))
-    return re.sub(regex,lambda m:replacements[m[0]],fold(value)).strip()
+    translated = re.sub(regex,lambda m:replacements[m[0]],fold(value)).strip()
+    if lang!="es":
+        translated = re.sub(r"\b(?:de|para)\b"," ",translated)
+        translated = re.sub(r"\btalla\b","size" if lang=="en" else "サイズ",translated)
+    return " ".join(translated.split())
 
 
 def queries(t, market=None):
@@ -58,13 +63,15 @@ def queries(t, market=None):
         # token in free text as well as in a structured model field.
         m = re.search(r"\b(XSTO|SRP[A-Z]?\d+[A-Z0-9]*)\b",desc,re.I)
         primary = m[1] if m else ""
-    phrases = [primary, " ".join(filter(None,(brand,model or ref))), local,
+    identity = " ".join(filter(None,(brand,model or ref)))
+    leading = [primary,identity] if market in {"akeeni","seiko_mx"} else [identity,primary]
+    phrases = [*leading, local,
                " ".join(filter(None,(brand,local))), *t.get("alternativas",[])]
     if not market and desc:
         phrases += [desc, translate(desc,"en"), translate(desc,"ja")]
     # A brand alone is a useful last resort, never the first exploratory query.
     if not primary and local:
-        phrases = [local, " ".join(filter(None,(brand,local))), *t.get("alternativas",[]), *phrases]
+        phrases = [" ".join(filter(None,(brand,local))), local, *t.get("alternativas",[]), *phrases]
     return list(dict.fromkeys(s.strip() for s in phrases if s.strip()))
 
 
@@ -102,6 +109,13 @@ def classify(r,t):
                 signals.append(field+"_pendiente")
     # For an accessory request a product with the same model can be relevant;
     # only an explicitly incompatible product class counts as a false positive.
-    known_target = any(re.search(pattern(w),translate(request,"en")) for w in ("wallet","printer","watch","sneakers","tie","hoodie"))
-    incompatible = known_target and any(s.startswith("tipo_") for s in signals)
+    known_target = any(re.search(pattern(w),translate(request,"en")) for w in ("wallet","printer","watch","sneakers","tie","hoodie","clothing"))
+    incompatible = known_target and any(s.startswith("tipo_") for s in signals) and not any(re.search(rx,request) for rx in FAMILIES.values())
+    anchors = [translate(t.get(k,""),"en") for k in ("marca","modelo","referencia")]
+    anchors = [w for w in anchors if w]
+    if title and anchors and not any(re.search(pattern(w),evidence) for w in anchors):
+        description = translate(" ".join(t.get(k,"") for k in ("categoria","descripcion")),"en").split()
+        if not any(re.search(pattern(w),evidence) for w in description):
+            signals.append("sin_indicios_de_identidad")
+            incompatible = True
     return signals, exact, incompatible

@@ -83,10 +83,9 @@ def record(conn, raw, source, verified=False, timestamp=None):
     words = fold(" ".join(str(r.get(k, "")) for k in ("titulo", "marca", "modelo", "referencia", "variante", "caracteristicas", "url", "categoria")))
     conn.execute("""INSERT INTO offer VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
                  words=excluded.words, at=excluded.at, payload=excluded.payload WHERE excluded.at >= offer.at
-                 AND (json_extract(offer.payload,'$.comprobada') = 0 OR
+                 AND ((json_extract(offer.payload,'$.comprobada') = 0 AND json_extract(offer.payload,'$.observado') IS NULL) OR
                       json_extract(excluded.payload,'$.comprobada') = 1 OR
-                      json_extract(excluded.payload,'$.observado') IS NOT NULL OR
-                      json_extract(excluded.payload,'$.stock') IN ('vendido','agotado','eliminado'))""",
+                      json_extract(excluded.payload,'$.observado') IS NOT NULL)""",
                  (key, market, words, at, payload))
     return key
 

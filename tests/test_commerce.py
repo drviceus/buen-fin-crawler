@@ -106,7 +106,8 @@ class Commerce(unittest.TestCase):
         with catalog.database() as c:
             catalog.record(c,BASE,"ficha_local",True)
         self.assertEqual(self.read()[0]["estado"],"verificada")
-        self.add(dict(BASE,stock="vendido"))
+        from datetime import datetime, timezone
+        self.add(dict(BASE,stock="vendido",observado=datetime.now(timezone.utc).isoformat()))
         self.assertEqual(self.read(),[])
         self.assertEqual(call("planificar_busqueda",{"productos":[TARGET]})["productos"][0]["descartadas_muestra"][0]["estado"],"descartada")
 
