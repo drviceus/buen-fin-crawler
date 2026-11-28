@@ -80,3 +80,39 @@ def enqueue(conn, run, product, target, domains, limit=5):
                               (run,key,product,"independiente",query)).rowcount
         scoped.add(domain)
     return added
+
+
+def shortlist(rows, limit=6):
+    """Prioritize useful distinct URLs without comparing unlike currencies."""
+    from decimal import Decimal, InvalidOperation
+    groups = {}
+    for row in rows:
+        if row.get("estado") == "descartada" or not candidate(row):
+            continue
+        if row.get("estado") == "verificada":
+            continue
+        level = {"ficha_abierta":0,"catalogo":1,"indice":2}.get(row.get("tipo_evidencia"),3)
+        try:
+            price = Decimal(row["precio"])
+        except (KeyError,TypeError,InvalidOperation):
+            price = Decimal("Infinity")
+        priority = (0 if row.get("referencia_exacta") else 1, level, price)
+        groups.setdefault(row.get("moneda") or "?",[]).append((priority,row))
+    for group in groups.values():
+        group.sort(key=lambda x:x[0])
+    result, seen = [], set()
+    while groups and len(result) < limit:
+        for currency in list(groups):
+            group = groups[currency]
+            while group:
+                _, row = group.pop(0)
+                key = identity(row["url"])
+                if key not in seen:
+                    result.append(row["url"])
+                    seen.add(key)
+                    break
+            if not group:
+                del groups[currency]
+            if len(result) >= limit:
+                break
+    return result
