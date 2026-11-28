@@ -162,12 +162,20 @@ def lookup(conn, target, markets, limit, offset=0):
     sql = f"""SELECT *, ({score}) AS relevance FROM offer WHERE market IN ({placeholders}) {index_clause}
               AND relevance > 0 ORDER BY relevance DESC, at DESC, id"""
     observations, excluded = [], []
+    # Hide historical duplicate display keys without rewriting IDs/history.
+    # Distinct sellers, conditions and explicit variants remain separate.
+    seen_amazon = set()
     for row in conn.execute(sql,[*words,*markets,*index_values]):
         value = view(row,target)
         if value["estado"] == "descartada":
             if len(excluded)<8:
                 excluded.append(value)
             continue
+        if row["market"].startswith("amazon_"):
+            key = offer_key(row["market"],value["url"],value)
+            if key in seen_amazon:
+                continue
+            seen_amazon.add(key)
         if offset:
             offset -= 1
             continue
