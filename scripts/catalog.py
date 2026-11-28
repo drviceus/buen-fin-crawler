@@ -5,7 +5,7 @@ import os
 import re
 import sqlite3
 import time
-import unicodedata
+from search_terms import classify, fold, queries
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,10 +17,6 @@ DATA = Path(__file__).resolve().parents[1] / ".buen-fin-local"
 FRESH = 600
 OUT = {"agotado", "vendido", "eliminado"}
 MONEY = ("precio", "envio", "impuestos", "comision", "consolidacion")
-
-
-def fold(s):
-    return "".join(c for c in unicodedata.normalize("NFKD", s.casefold()) if not unicodedata.combining(c))
 
 
 def signature(value):
@@ -86,7 +82,11 @@ def record(conn, raw, source, verified=False, timestamp=None):
         return key
     words = fold(" ".join(str(r.get(k, "")) for k in ("titulo", "marca", "modelo", "referencia", "variante", "caracteristicas", "url", "categoria")))
     conn.execute("""INSERT INTO offer VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
-                 words=excluded.words, at=excluded.at, payload=excluded.payload WHERE excluded.at >= offer.at""",
+                 words=excluded.words, at=excluded.at, payload=excluded.payload WHERE excluded.at >= offer.at
+                 AND (json_extract(offer.payload,'$.comprobada') = 0 OR
+                      json_extract(excluded.payload,'$.comprobada') = 1 OR
+                      json_extract(excluded.payload,'$.observado') IS NOT NULL OR
+                      json_extract(excluded.payload,'$.stock') IN ('vendido','agotado','eliminado'))""",
                  (key, market, words, at, payload))
     return key
 
@@ -96,44 +96,18 @@ def view(row, target=None):
     at = row["at"]
     r["fecha"] = datetime.fromtimestamp(at, timezone.utc).isoformat()
     r["estado"] = "pendiente"
-    title = fold(r.get("titulo", ""))
-    r["senales"] = []
-    if re.search(r"\b(replica|imitacion|knockoff|counterfeit)\b|コピー品", title):
-        r["senales"].append("posible_imitacion")
-    if re.search(r"\b(compatible with|compatible con|replacement for|repuesto para|funda para)\b|交換用", title):
-        r["senales"].append("posible_accesorio")
-    if target and target.get("modelo"):
-        actual, wanted = r.get("modelo", ""), target["modelo"]
-        compact = lambda s: re.sub(r"[\s-]", "", fold(s))
-        if actual and compact(actual) != compact(wanted):
-            variants = fold(actual).startswith(fold(wanted) + "_") or fold(actual).startswith(fold(wanted) + "-")
-            r["senales"].append("variante_por_confirmar" if variants else "modelo_distinto")
-        elif not actual:
-            r["senales"].append("modelo_pendiente")
-        else:
-            r["referencia_exacta"] = True
-    if target and target.get("marca") and fold(r.get("marca", "")) != fold(target["marca"]):
-        r["senales"].append("marca_distinta" if r.get("marca") else "marca_pendiente")
-    if target:
-        evidence = fold(" ".join(str(r.get(k, "")) for k in ("titulo", "marca", "modelo", "referencia",
-                                                             "variante", "caracteristicas", "categoria", "condicion", "url")))
-        for field in ("descripcion", "referencia", "caracteristicas", "categoria"):
-            if target.get(field) and not all(t in evidence for t in fold(target[field]).split()):
-                r["senales"].append(field + "_pendiente")
-    if r.get("stock") in OUT or {"marca_distinta", "modelo_distinto"}.intersection(r["senales"]):
+    signals, exact, incompatible = classify(r, target or {})
+    r["senales"] = signals
+    if exact:
+        r["referencia_exacta"] = True
+    false_positive = incompatible or bool({"marca_distinta", "modelo_distinto"}.intersection(signals))
+    r["coincidencia"] = "falso_positivo" if false_positive else "alternativa" if signals else "exacta" if exact else "pertinencia_por_evaluar"
+    if r.get("stock") in OUT or false_positive:
         r["estado"] = "descartada"
     elif (r["comprobada"] and 0 <= time.time() - at < FRESH and r.get("stock") == "disponible"
           and r.get("precio") and number(r["precio"]) > 0 and r.get("moneda") and not r["senales"]):
         r["estado"] = "verificada"
     return r
-
-
-def queries(target):
-    base = " ".join(target[k] for k in ("marca", "modelo", "descripcion", "categoria", "caracteristicas", "referencia") if target.get(k))
-    variants = [base, *target.get("alternativas", [])]
-    if target.get("marca"):
-        variants.extend(target.get(k) for k in ("modelo", "referencia", "descripcion"))
-    return list(dict.fromkeys(x for x in variants if x))
 
 
 def lookup(conn, target, markets, limit, offset=0):
@@ -169,7 +143,7 @@ def plan(args, log=True):
             qs = queries(target)
             products.append({"producto": target, "consultas": qs, "observaciones": found, "hay_mas": more,
                              "ampliacion": sum(r["estado"] != "descartada" for r in found) < limit,
-                             "rutas": {m: MARKETS[m].discovery(qs[0]) for m in priority if m in MARKETS}})
+                             "rutas": {m: MARKETS[m].discovery(queries(target,m)[0]) for m in priority if m in MARKETS}})
         if log:
             c.execute("INSERT INTO searches VALUES (?,?,?)", (time.time(), json.dumps(args, ensure_ascii=False),
                                                           sum(len(p["observaciones"]) for p in products)))
