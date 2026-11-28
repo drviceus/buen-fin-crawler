@@ -5,7 +5,8 @@ import uuid
 
 import catalog
 from marketplaces import MARKETS, listing
-from search_terms import language, queries, market_relevant
+from search_terms import language, queries, market_relevant, classify
+import discovery
 
 
 def schema(c):
@@ -39,6 +40,9 @@ def start(args, reports):
                 key = catalog.signature([i,market,query])
                 c.execute("INSERT INTO task031(run,id,product,market,query) VALUES (?,?,?,?,?)",
                           (run,key,i,market,query))
+            if args.get("modo") == "descubrimiento" and "independiente" in markets:
+                learned = discovery.directory(c,target)
+                discovery.enqueue(c,run,i,target,[x["dominio"] for x in learned],limit=3)
     return run
 
 
@@ -46,11 +50,13 @@ def request_for(row,target):
     m = row["market"]
     lang = language(m)
     q = row["query"]
-    domain = MARKETS[m].domain if m in MARKETS else ""
+    domain = MARKETS[m].domain if m in MARKETS else discovery.scoped_domain(q) or ""
+    if m == "independiente":
+        lang = {"JP":"ja","MX":"es","US":"en"}.get(target.get("mercado"),lang)
     plain = q.removeprefix("site:"+domain+" ").strip()
     choices = {"web":{"query":q}, "tinyfish.search":{"query":plain,"language":lang,
                **({"include_domains":domain} if domain else {})}}
-    if m in {"independiente","shopify"}:
+    if m in {"independiente","shopify"} and not discovery.scoped_domain(q):
         choices["shop.search_catalog"] = {"catalog":{"query":plain,"context":{"language":lang}}}
     return {"tarea":row["id"],"producto":row["product"],"tienda":m,"estado":row["state"],
             "ejecutar_una":choices,"alternativas":queries(target,m)[1:4]}
@@ -119,7 +125,10 @@ def ingest(args):
             if row is None:
                 raise ValueError("La tarea no pertenece a esta continuación.")
             for offer in records:
-                m,_,_ = listing(offer["url"])
+                m,cleaned,_ = listing(offer["url"])
+                scope = discovery.scoped_domain(row["query"]) if row["market"] == "independiente" else None
+                if scope and not (discovery.host(cleaned) == scope or discovery.host(cleaned).endswith("."+scope)):
+                    raise ValueError("La ficha no pertenece al dominio de esta tarea.")
                 if row["market"] not in ("independiente",m) and not (row["market"]=="shopify" and args["fuente"].casefold()=="shop"):
                     raise ValueError("La ficha no pertenece a la tienda de esta tarea.")
             fingerprint = catalog.signature(args)
@@ -142,17 +151,25 @@ def ingest(args):
                           args["fuente"],outcome,args.get("segundos")))
                 c.execute("UPDATE task031 SET state=?, receipt=? WHERE run=? AND id=?",(outcome,json.dumps(receipt),run,task))
                 c.executemany("INSERT OR IGNORE INTO task_offer031 VALUES (?,?,?)",[(run,task,i) for i in ids])
-                target = json.loads(row["args"])["productos"][row["product"]]
+                saved = json.loads(row["args"])
+                target = saved["productos"][row["product"]]
                 views = [catalog.view(c.execute("SELECT * FROM offer WHERE id=?",(i,)).fetchone(),target) for i in ids]
                 c.executemany("""INSERT OR REPLACE INTO yield031 VALUES (?,?,?,?,?,?)""",
                               [(run,task,args["fuente"],v["id"],receipt["fecha_recepcion"],
                                 "falso_positivo" if v["coincidencia"]=="falso_positivo" else
                                 "util" if v["estado"]!="descartada" else "descartada") for v in views])
+                if (saved.get("modo") == "descubrimiento" and row["market"] == "independiente"
+                        and not discovery.scoped_domain(row["query"])):
+                    domains = []
+                    for v in views:
+                        if (v["estado"] != "descartada" and v.get("referencia_exacta") and discovery.candidate(v)):
+                            domains.append(discovery.host(v["url"]))
+                    discovery.enqueue(c,run,row["product"],target,domains[:3])
                 # A no-result exact-model query may try one alternate phrase,
                 # not cycle through broad category-only queries.
                 attempts = c.execute("SELECT COUNT(*) FROM task031 WHERE run=? AND product=? AND market=?",
                                      (run,row["product"],row["market"])).fetchone()[0]
-                if outcome not in ("error","parcial") and attempts < 2 and not any(v["estado"]!="descartada" for v in views):
+                if not (row["market"]=="independiente" and discovery.scoped_domain(row["query"])) and outcome not in ("error","parcial") and attempts < 2 and not any(v["estado"]!="descartada" for v in views):
                     prefix = "site:"+MARKETS[row["market"]].domain+" " if row["market"] in MARKETS else ""
                     for phrase in queries(target,row["market"])[:4]:
                         q = prefix+phrase
