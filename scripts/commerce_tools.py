@@ -104,9 +104,6 @@ def plan_read_only(args):
                           "query":prefix+q,"state":"generada"},product["producto"]))
         product["consultas_externas_muestra"] = routes[:4]
         product["rutas_generadas"] = len(routes)
-        if args.get("modo") == "descubrimiento":
-            with catalog.database() as c:
-                product["comercios_aprendidos"] = discovery.directory(c,product["producto"])
     return plan
 
 
@@ -218,7 +215,7 @@ def compare(args):
                 raise ValueError("Publicación desconocida.")
             offer = catalog.view(row, args.get("producto"))
             costs = quote(offer, case.get("costos", {}), args.get("cambios", {}))
-            rows.append({"id": case["id"], "url": offer["url"], "estado": offer["estado"], "precio_publicado":offer.get("precio"), **costs})
+            rows.append({"id": case["id"], "url": offer["url"], "estado": offer["estado"], "nivel_evidencia":offer["nivel_evidencia"], "vigencia_evidencia":offer["vigencia_evidencia"], "precio_publicado":offer.get("precio"), **costs})
     from decimal import Decimal
     rows.sort(key=lambda r: ({"verificada": 0, "pendiente": 1, "descartada": 2}[r["estado"]],
                              r["total_mxn"] is None, Decimal(r["total_mxn"] or 0)))
@@ -282,7 +279,7 @@ def import_batch(args):
 
 REGISTRY = {
     "planificar_busqueda": (plan_read_only, SEARCH, "Busca en el historial local y prepara rutas por tienda para varios productos, referencias o descripciones. Sin red.", False),
-    "buscar_lote": (search, BATCH, "Busca en el Mac. Ejecuta en ChatGPT una opción de cada tarea pendiente, registra el resultado con incorporar_fichas y reanuda pasando solo continuacion.", True),
+    "buscar_lote": (search, BATCH, "Busca en el Mac. modo=descubrimiento evita detalles Amazon hasta seleccionar ASIN, añade dominios aprendidos si se pide independiente. Ejecuta búsquedas externas en ChatGPT, registra con incorporar_lote y reanuda por continuacion.", True),
     "incorporar_fichas": (continuation.ingest, IMPORT,
                           "Registra la fuente, tarea, continuación y resultado, incluso sin hallazgos. Admite variantes_shop, resultados_web o fichas. Devuelve los argumentos de verificación.", False),
     "incorporar_lote": (import_batch, IMPORT_BATCH, "Registra hasta 24 recibos de tareas externas en una llamada, cada uno con su resultado y evidencia. No consulta tiendas.", False),
