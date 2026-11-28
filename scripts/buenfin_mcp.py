@@ -20,7 +20,7 @@ import sqlite3
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = ROOT / ".venv" / "bin" / "python3"
 CRAWLER = ROOT / "scripts" / "crawler.py"
-VERSION = "0.3.2"
+VERSION = "0.3.3"
 PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28")
 TOOLS = [
     {"name": "estado_buenfin", "description": "Comprueba que el puente BuenFin se ejecuta localmente. No consulta tiendas.", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}, "annotations": {"readOnlyHint": True, "openWorldHint": False}},
