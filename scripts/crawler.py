@@ -200,7 +200,6 @@ def run(args):
                     seen.add(url)
                     html,event=load_page(page,url,args.timeout)
                     event.update(store=store,stage='detail',model=model,origin=origin)
-                    print(f'[{store}] {model} detail: {event["result"]}',flush=True,file=__import__('sys').stderr)
                     if html and valid_domain(page.url,store):
                         r=parse_detail(html,page.url,store,[model])
                         if not title_relevant(r['title'],args.title_include,args.title_exclude):
@@ -214,6 +213,7 @@ def run(args):
                     else:
                         if html: event['result']='unexpected_redirect'
                     audit.append(event)
+                    print(f'[{store}] {model} detail: {event["result"]}',flush=True,file=__import__('sys').stderr)
                     time.sleep(args.delay)
                 for url in seed_urls(args,store,model):
                     inspect(url,'known_public_url')
@@ -257,5 +257,5 @@ def main():
         if pattern:
             try: re.compile(pattern)
             except re.error as e: p.error(str(e))
-     args.seeds=json.loads(args.seed_file.read_text(encoding='utf8')) if args.seed_file else []; run(args)
+    args.seeds=json.loads(args.seed_file.read_text(encoding='utf8')) if args.seed_file else []; run(args)
 if __name__=='__main__': main()
