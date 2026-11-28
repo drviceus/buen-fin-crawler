@@ -1,4 +1,8 @@
-# Buen Fin Crawler v0.3
+# BuenFin-Mac 0.3.0
+
+El servidor MCP ofrece descubrimiento multilingüe, incorporación de enlaces externos, verificación selectiva y comparación económica con historial local. Consulta [instalación en el Mac, uso desde ChatGPT, cobertura y pruebas comerciales](VERSION-0.3.0.md).
+
+## Crawler y comparador anteriores
 
 Crawler de ofertas en México basado en [Microsoft Playwright Python](https://github.com/microsoft/playwright-python) y Beautiful Soup. No requiere Apify, llaves de API ni servicios de scraping de pago. No garantiza que las tiendas permitan acceso automatizado; seguir sus términos y robots aplicables.
 

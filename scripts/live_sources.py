@@ -9,7 +9,7 @@ import woo_public
 import shopify_public
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urljoin, urlsplit
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 from urllib.robotparser import RobotFileParser
 
 from bs4 import BeautifulSoup
@@ -34,7 +34,7 @@ def read(url, token=None):
     if token:
         headers["Authorization"] = "Bearer " + token
     try:
-        with build_opener(ProxyHandler({}), NoRedirect()).open(Request(url, headers=headers), timeout=6) as resp:
+        with build_opener(NoRedirect()).open(Request(url, headers=headers), timeout=6) as resp:
             data = resp.read(MAX_BYTES+1)
             if len(data) > MAX_BYTES:
                 return None, {"result": "respuesta_demasiado_grande"}
