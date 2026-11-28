@@ -33,6 +33,9 @@ BY_DOMAIN = {d:(name,kind) for rows in SOURCES.values() for d,name,kind in rows}
 
 def domain_for(url):
     host = urlsplit(url).hostname or ""
+    # Yahoo product store pages belong to merchants, not to its comparison site.
+    if host == "store.shopping.yahoo.co.jp" or host.endswith(".store.shopping.yahoo.co.jp"):
+        return None
     return next((d for d in BY_DOMAIN if host == d or host.endswith("."+d)),None)
 
 def routes(target):
