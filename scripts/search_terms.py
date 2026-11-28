@@ -9,13 +9,13 @@ TERMS = (
     ("prenda", "clothing", "衣類"), ("japonesa", "Japanese", "和服"),
     ("usada", "used", "中古"), ("cierre completo", "full zip", "フルジップ"),
     ("sudadera", "hoodie", "パーカー"), ("lana merino", "merino wool", "メリノウール"),
-    ("impresora", "printer", "プリンター"), ("tenis", "sneakers", "スニーカー"),
+    ("impresora", "printer", "プリンター"), ("kimono", "kimono", "着物"), ("masculino", "men", "男物"), ("tenis", "sneakers", "スニーカー"),
     ("reloj", "watch", "腕時計"), ("soporte de teléfono","phone mount","スマホホルダー"),
 )
 ALIASES = {"carteras":"cartera","billetera":"cartera","wallets":"wallet","corbatas":"corbata",
            "ties":"tie","tejida":"punto","tejidas":"punto","knitted":"knit","delgadas":"delgada",
            "estrecha":"delgada","slim":"delgada","prendas":"prenda","japonesas":"japonesa",
-           "usadas":"usada","segunda mano":"usada","full zipper":"full zip","zip through":"full zip"}
+           "usadas":"usada","segunda mano":"usada","full zipper":"full zip","zip through":"full zip", "multifuncional":"impresora", "multifunction":"printer", "multifunctional":"printer", "masculina":"masculino"}
 JP = {"amazon_jp","rakuten","yahoo_shopping","yahoo_auctions","yahoo_flea","mercari","rakuma","shinei","kakaku","seiko_jp"}
 EN = {"otaa","tie_store","frederick_thomas","amazon_us","ebay","aliexpress","akeeni","nordstrom","shopify","independiente","buyee","zenmarket"}
 FAMILIES = {"accesorio":r"phone mount|phone stand|soporte (?:de|para) (?:telefono|celular)|funda para|ケースのみ",
@@ -56,6 +56,8 @@ def queries(t, market=None):
     model, ref, brand = (t.get(k,"") for k in ("modelo","referencia","marca"))
     desc = " ".join(t[k] for k in ("descripcion","categoria","caracteristicas") if t.get(k))
     lang = language(market) if market else "es"
+    if market == "independiente":
+        lang = {"JP":"ja","MX":"es","US":"en"}.get(t.get("mercado"),lang)
     local = translate(desc,lang)
     primary = ref or model
     if market in {"akeeni","seiko_mx"} and not primary:
@@ -65,13 +67,20 @@ def queries(t, market=None):
         primary = m[1] if m else ""
     identity = " ".join(filter(None,(brand,model or ref)))
     leading = [primary,identity] if market in {"akeeni","seiko_mx"} else [identity,primary]
-    phrases = [*leading, local,
+    phrases = [*leading, ref, local,
                " ".join(filter(None,(brand,local))), *t.get("alternativas",[])]
     if not market and desc:
         phrases += [desc, translate(desc,"en"), translate(desc,"ja")]
     # A brand alone is a useful last resort, never the first exploratory query.
     if not primary and local:
         phrases = [" ".join(filter(None,(brand,local))), local, *t.get("alternativas",[]), *phrases]
+    if lang == "ja" and not primary:
+        native = [q for q in t.get("alternativas",[]) if re.search(r"[\u3040-\u30ff\u3400-\u9fff]",q)]
+        phrases = native + phrases
+    if market == "independiente" and t.get("mercado") in {"MX","JP","US"}:
+        country = {"MX":"México","JP":"日本","US":"USA"}[t["mercado"]]
+        # Geographic context is only a search hint, not delivery evidence.
+        phrases = [p+" "+country for p in phrases if p.strip()] + phrases
     return list(dict.fromkeys(s.strip() for s in phrases if s.strip()))
 
 
