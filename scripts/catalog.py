@@ -1,0 +1,157 @@
+"""Private SQLite catalog. Caller-supplied evidence is always provisional."""
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import time
+import unicodedata
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+from landed_cost import number
+from marketplaces import MARKETS, identity, listing
+
+DATA = Path(__file__).resolve().parents[1] / ".buen-fin-local"
+FRESH = 600
+OUT = {"agotado", "vendido", "eliminado"}
+MONEY = ("precio", "envio", "impuestos", "comision", "consolidacion")
+
+
+def fold(s):
+    return "".join(c for c in unicodedata.normalize("NFKD", s.casefold()) if not unicodedata.combining(c))
+
+
+def signature(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+@contextmanager
+def database():
+    DATA.mkdir(parents=True, mode=0o700, exist_ok=True)
+    path = DATA / "catalogo.sqlite3"
+    os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+    conn = sqlite3.connect(str(path), timeout=10)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.executescript("""
+        CREATE TABLE IF NOT EXISTS offer(id TEXT PRIMARY KEY, market TEXT, words TEXT, at REAL, payload TEXT);
+        CREATE TABLE IF NOT EXISTS observation(id TEXT, event TEXT, at REAL, payload TEXT, PRIMARY KEY(id,event));
+        CREATE INDEX IF NOT EXISTS observation_time ON observation(id,at DESC);
+        CREATE INDEX IF NOT EXISTS offer_market ON offer(market);
+        CREATE TABLE IF NOT EXISTS searches(at REAL, request TEXT, hits INTEGER);
+        CREATE TABLE IF NOT EXISTS performance(market TEXT, at REAL, result TEXT, seconds REAL, hits INTEGER);
+        CREATE INDEX IF NOT EXISTS performance_at ON performance(at);
+        """)
+        with conn:
+            yield conn
+    finally:
+        conn.close()
+
+
+def record(conn, raw, source, verified=False, timestamp=None):
+    market, url, direct = listing(raw["url"])
+    r = dict(raw, url=url, fuente=source)
+    for field in MONEY:
+        if r.get(field) is not None:
+            r[field] = str(number(r[field]).normalize()) if number(r[field]) else "0"
+    at = time.time() if timestamp is None else timestamp
+    if r.get("observado"):
+        when = datetime.fromisoformat(r["observado"].replace("Z", "+00:00"))
+        if when.tzinfo is None or when.timestamp() > at + 5:
+            raise ValueError("Se requiere una fecha de observación válida con zona horaria.")
+        at = min(at, when.timestamp())
+    key = signature([identity(url), fold(r.get("vendedor", "")), r.get("variante", ""), r.get("condicion", "")])
+    r.update(id=key, tienda=market, ficha=direct, comprobada=bool(verified and direct))
+    payload = json.dumps(r, ensure_ascii=False, sort_keys=True)
+    # Replaying an undated external observation cannot make it fresh again.
+    event = signature([r, at if verified else r.get("observado")])
+    if not conn.execute("INSERT OR IGNORE INTO observation VALUES (?,?,?,?)", (key, event, at, payload)).rowcount:
+        return key
+    words = fold(" ".join(str(r.get(k, "")) for k in ("titulo", "marca", "modelo", "referencia", "variante", "caracteristicas", "url", "categoria")))
+    conn.execute("""INSERT INTO offer VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+                 words=excluded.words, at=excluded.at, payload=excluded.payload WHERE excluded.at >= offer.at""",
+                 (key, market, words, at, payload))
+    return key
+
+
+def view(row, target=None):
+    r = json.loads(row["payload"])
+    at = row["at"]
+    r["fecha"] = datetime.fromtimestamp(at, timezone.utc).isoformat()
+    r["estado"] = "pendiente"
+    title = fold(r.get("titulo", ""))
+    r["senales"] = []
+    if re.search(r"\b(replica|imitacion|knockoff|counterfeit)\b|コピー品", title):
+        r["senales"].append("posible_imitacion")
+    if re.search(r"\b(compatible with|compatible con|replacement for|repuesto para|funda para)\b|交換用", title):
+        r["senales"].append("posible_accesorio")
+    if target and target.get("modelo"):
+        actual, wanted = r.get("modelo", ""), target["modelo"]
+        compact = lambda s: re.sub(r"[\s-]", "", fold(s))
+        if actual and compact(actual) != compact(wanted):
+            r["senales"].append("modelo_distinto")
+        elif not actual:
+            r["senales"].append("modelo_pendiente")
+        else:
+            r["referencia_exacta"] = True
+    if target and target.get("marca") and fold(r.get("marca", "")) != fold(target["marca"]):
+        r["senales"].append("marca_distinta" if r.get("marca") else "marca_pendiente")
+    if r.get("stock") in OUT or {"marca_distinta", "modelo_distinto"}.intersection(r["senales"]):
+        r["estado"] = "descartada"
+    elif (r["comprobada"] and 0 <= time.time() - at < FRESH and r.get("stock") == "disponible"
+          and r.get("precio") and number(r["precio"]) > 0 and r.get("moneda") and not r["senales"]):
+        r["estado"] = "verificada"
+    return r
+
+
+def queries(target):
+    base = " ".join(target[k] for k in ("marca", "modelo", "descripcion", "categoria", "caracteristicas", "referencia") if target.get(k))
+    return list(dict.fromkeys(x for x in [base, *target.get("alternativas", [])] if x))
+
+
+def lookup(conn, target, markets, limit, offset=0):
+    words = list(dict.fromkeys(w for q in queries(target) for w in fold(q).split()))[:40]
+    if not words:
+        raise ValueError("Indica una descripción, una referencia o palabras clave.")
+    score = " + ".join("(instr(words, ?) > 0)" for _ in words)
+    placeholders = ",".join("?" for _ in markets)
+    sql = f"""SELECT *, ({score}) AS relevance FROM offer WHERE market IN ({placeholders})
+              AND relevance > 0 ORDER BY relevance DESC, at DESC, id LIMIT ? OFFSET ?"""
+    rows = conn.execute(sql, [*words, *markets, limit + 1, offset]).fetchall()
+    return [view(row, target) for row in rows[:limit]], len(rows) > limit
+
+
+def plan(args):
+    markets = list(dict.fromkeys(args.get("tiendas", list(MARKETS) + ["independiente"])))
+    limit = args.get("limite", 8)
+    offset = args.get("desplazamiento", 0)
+    with database() as c:
+        yields = dict(c.execute("SELECT market, SUM(hits)*1.0/count(*) FROM performance WHERE at>? GROUP BY market",
+                                (time.time()-7*86400,)).fetchall())
+        priority = sorted(markets, key=lambda m: -yields.get(m, 0))
+        products = []
+        for target in args["productos"]:
+            found, more = lookup(c, target, markets, limit, offset)
+            qs = queries(target)
+            products.append({"producto": target, "consultas": qs, "observaciones": found, "hay_mas": more,
+                             "ampliacion": len(found) < limit,
+                             "rutas": {m: MARKETS[m].discovery(qs[0]) for m in priority if m in MARKETS}})
+        c.execute("INSERT INTO searches VALUES (?,?,?)", (time.time(), json.dumps(args, ensure_ascii=False),
+                                                          sum(len(p["observaciones"]) for p in products)))
+    return {"productos": products, "consultas_de_red": 0, "origen": "catalogo_local"}
+
+
+def ingest(args):
+    with database() as c:
+        ids = [record(c, r, args["fuente"]) for r in args["fichas"]]
+    return {"recibidas": len(ids), "publicaciones_distintas": len(set(ids)), "ids": list(dict.fromkeys(ids))}
+
+
+def history(args):
+    with database() as c:
+        rows = c.execute("SELECT at,payload FROM observation WHERE id=? ORDER BY at DESC, rowid DESC LIMIT ?",
+                         (args["id"], args.get("limite", 20))).fetchall()
+    return {"observaciones": [view(r) for r in rows]}
+
