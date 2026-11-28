@@ -5,7 +5,7 @@ import uuid
 
 import catalog
 from marketplaces import MARKETS, listing
-from search_terms import language, queries
+from search_terms import language, queries, market_relevant
 
 
 def schema(c):
@@ -30,6 +30,8 @@ def start(args, reports):
         c.execute("INSERT INTO run031 VALUES (?,?,?,?)",(run,time.time(),json.dumps(args),json.dumps(reports)))
         for i, target in enumerate(args["productos"]):
             for market in markets:
+                if not market_relevant(target, market):
+                    continue
                 q = queries(target,market)
                 domain = MARKETS[market].domain if market in MARKETS else None
                 # Broaden phrases on demand after an unsuccessful first pass.
@@ -146,7 +148,11 @@ def ingest(args):
                               [(run,task,args["fuente"],v["id"],receipt["fecha_recepcion"],
                                 "falso_positivo" if v["coincidencia"]=="falso_positivo" else
                                 "util" if v["estado"]!="descartada" else "descartada") for v in views])
-                if outcome not in ("error","parcial") and not any(v["estado"]!="descartada" for v in views):
+                # A no-result exact-model query may try one alternate phrase,
+                # not cycle through broad category-only queries.
+                attempts = c.execute("SELECT COUNT(*) FROM task031 WHERE run=? AND product=? AND market=?",
+                                     (run,row["product"],row["market"])).fetchone()[0]
+                if outcome not in ("error","parcial") and attempts < 2 and not any(v["estado"]!="descartada" for v in views):
                     prefix = "site:"+MARKETS[row["market"]].domain+" " if row["market"] in MARKETS else ""
                     for phrase in queries(target,row["market"])[:4]:
                         q = prefix+phrase
