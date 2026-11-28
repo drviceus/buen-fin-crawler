@@ -13,6 +13,9 @@ def known(domain):
 
 def candidate(row):
     url = row.get("url", "")
+    from aggregate_sources import domain_for
+    if domain_for(url):
+        return False
     try:
         market, cleaned, direct = listing(url)
     except ValueError:
