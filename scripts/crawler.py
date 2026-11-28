@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import quote_plus, urljoin, urlsplit, urlunsplit
 from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright, Error as BrowserError
+from store_guard import StoreGuard
 
 STORES = {
  'amazon': ('www.amazon.com.mx', 'https://www.amazon.com.mx/s?k={q}&page={p}'),
@@ -208,8 +209,55 @@ def load_page(page,url,timeout):
         return html,dict(url=url,status=status,result='ok',final_url=page.url,page_title=title[:160],visible_text_length=len(doc.get_text(' ',strip=True)))
     except BrowserError as e: return None,dict(url=url,result='network_error',reason=str(e).splitlines()[0])
 
+HALT_RESULTS = ('blocked','network_error','paused','busy','rate_limited','unexpected_redirect')
+
+def guarded_page(guard,page,url,timeout,store,stage,model):
+    # Cache parsed public product data only, not HTML or browser state.
+    key=json.dumps([url,model if stage=='detail' else None],ensure_ascii=False)
+    cached=guard.cached(store,stage,key)
+    if cached:
+        payload,age=cached
+        event=dict(payload['event'],url=url,source='cache',cache_age_seconds=round(age,1))
+        return payload['data'],event
+    denial=guard.acquire(store)
+    if denial:
+        return None,dict(denial,url=url,source='local_guard')
+    event={'result':'network_error','reason':'Navigation interrupted','url':url}
+    try:
+        html,event=load_page(page,url,timeout)
+        event.update(source='live',checked_at=now())
+        if html and not valid_domain(page.url,store):
+            event['result']='unexpected_redirect'
+            html=None
+        if not html:
+            return None,event
+        if stage=='search':
+            data=parse_search(html,url,store)
+            if not data:
+                event['result']='unverified_search'
+                return data,event
+        else:
+            data=parse_detail(html,page.url,store,[model])
+            if store=='amazon':
+                doc=soup(html)
+                event['purchase_button_present']=bool(doc.select_one('#add-to-cart-button:not([disabled]), #buy-now-button:not([disabled])'))
+                if not amazon_asin(url) or amazon_asin(url)!=amazon_asin(page.url):
+                    data['flags'].append('ASIN final no coincide')
+                if not event['purchase_button_present']:
+                    data['flags'].append('botón de compra no confirmado')
+        # Save only successful discoveries and usable detail observations.
+        # Never turn an error page or unverified availability into a cache hit.
+        cacheable=stage=='search' or (data['match'] and data['price'] is not None and data['stock'] is True and not any(f in data['flags'] for f in ('ASIN final no coincide','botón de compra no confirmado','modelo de ficha no coincide')))
+        if cacheable:
+            clean_event={k:v for k,v in event.items() if k in ('status','result','checked_at','purchase_button_present')}
+            guard.save(store,stage,key,{'data':data,'event':clean_event})
+        return data,event
+    finally:
+        guard.finish(store,event)
+
 def run(args):
     audit=[]; results=[]; discovered=[]; seen=set(); store_halted=set()
+    guard=StoreGuard()
     with sync_playwright() as p:
         path=os.environ.get('CHROMIUM_PATH') or shutil.which('chromium') or shutil.which('chromium-browser')
         browser=p.chromium.launch(headless=True,**({'executable_path':path} if path else {}))
@@ -222,21 +270,15 @@ def run(args):
                     identity=canonical(url)
                     if identity in seen or store in store_halted: return
                     seen.add(identity)
-                    html,event=load_page(page,url,args.timeout)
+                    r,event=guarded_page(guard,page,url,args.timeout,store,'detail',model)
                     event.update(store=store,stage='detail',model=model,origin=origin,url_source=url_source)
-                    if html and valid_domain(page.url,store):
-                        r=parse_detail(html,page.url,store,[model])
+                    if r is not None:
+                        r['source']=event.get('source')
+                        r['cache_age_seconds']=event.get('cache_age_seconds')
                         if store=='amazon':
                             event['reported_url']=r['url']
                             if url_source=='constructed_asin':
                                 r['flags'].append('enlace construido sin href de Amazon')
-                            if not amazon_asin(url) or amazon_asin(url)!=amazon_asin(page.url):
-                                r['flags'].append('ASIN final no coincide')
-                            doc=soup(html)
-                            buy=doc.select_one('#add-to-cart-button:not([disabled]), #buy-now-button:not([disabled])')
-                            if not buy:
-                                r['flags'].append('botón de compra no confirmado')
-                            event['purchase_button_present']=bool(buy)
                         if not title_relevant(r['title'],args.title_include,args.title_exclude):
                             r['flags'].append('tipo de producto no coincide')
                         if r['match'] and r['price'] is not None and not any(f in r['flags'] for f in ('tipo de producto no coincide','enlace construido sin href de Amazon','ASIN final no coincide','botón de compra no confirmado')):
@@ -244,9 +286,7 @@ def run(args):
                         else:
                             event['result']='unverified_detail'
                         results.append(r)
-                    elif event['result'] in ('blocked','network_error'): store_halted.add(store)
-                    else:
-                        if html: event['result']='unexpected_redirect'
+                    elif event['result'] in HALT_RESULTS or (isinstance(event.get('status'),int) and event['status']>=500): store_halted.add(store)
                     audit.append(event)
                     print(f'[{store}] {model} detail: {event["result"]}',flush=True,file=__import__('sys').stderr)
                     time.sleep(args.delay)
@@ -256,13 +296,12 @@ def run(args):
                 matches=[]
                 for i in range(1,args.pages+1 if store in ('amazon','mercadolibre') else 2):
                     url=search_url(store,f'{args.brand} {model}',i)
-                    html,event=load_page(page,url,args.timeout)
+                    cards,event=guarded_page(guard,page,url,args.timeout,store,'search',model)
                     event.update(store=store,stage='search',model=model)
-                    if not html:
+                    if cards is None:
                         audit.append(event)
-                        if event['result'] in ('blocked','network_error'): store_halted.add(store)
+                        if event['result'] in HALT_RESULTS or (isinstance(event.get('status'),int) and event['status']>=500): store_halted.add(store)
                         break
-                    cards=parse_search(html,url,store)
                     exact=[x for x in cards if model_match(x['title'],[model])]
                     event.update(cards=len(cards),matched_cards=len(exact),sample_titles=[c['title'][:240] for c in cards[:8]])
                     print(f'[{store}] {model} page {i}: {len(cards)} cards, {len(exact)} matches',flush=True,file=__import__('sys').stderr)
@@ -282,7 +321,7 @@ def run(args):
         ctx.close(); browser.close()
     eligible=[r for r in results if r['match'] and r['stock'] is True and r['price'] is not None and not any(f in r['flags'] for f in ('marca genérica o no acreditada','modelo de ficha no coincide','usado','tipo de producto no coincide','enlace construido sin href de Amazon','ASIN final no coincide','botón de compra no confirmado'))]
     eligible.sort(key=lambda r:(r['total_before_unconfirmed_taxes'] is None,r['total_before_unconfirmed_taxes'] or r['price']))
-    report=dict(checked_at=now(),brand=args.brand,models=args.models,stores=args.stores,paid_api_calls=0,results=results,candidates=eligible,discovered=discovered,audit=audit,coverage={s:('incomplete' if s in store_halted or any(a['store']==s and a['result']!='ok' for a in audit) else 'attempted') for s in args.stores})
+    report=dict(guard=guard.status(),checked_at=now(),brand=args.brand,models=args.models,stores=args.stores,paid_api_calls=0,results=results,candidates=eligible,discovered=discovered,audit=audit,coverage={s:('incomplete' if s in store_halted or any(a['store']==s and a['result']!='ok' for a in audit) else 'attempted') for s in args.stores})
     Path(args.output).write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf8')
     print(json.dumps(dict(results=len(results),candidates=len(eligible),coverage=report['coverage'],offers=[{k:r[k] for k in ('title','url','seller','price','currency','shipping','total_before_unconfirmed_taxes','stock','condition','flags')} for r in eligible],audit=audit,paid_api_calls=0),ensure_ascii=False,indent=2))
 
