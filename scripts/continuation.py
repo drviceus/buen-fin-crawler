@@ -164,7 +164,7 @@ def ingest(args):
                         and not discovery.scoped_domain(row["query"])):
                     domains = []
                     for v in views:
-                        if (v["estado"] != "descartada" and v.get("referencia_exacta") and discovery.candidate(v)):
+                        if (v["estado"] != "descartada" and (v.get("referencia_exacta") or not v["senales"]) and discovery.candidate(v)):
                             domains.append(discovery.host(v["url"]))
                     discovery.enqueue(c,run,row["product"],target,domains[:3])
                 # A no-result exact-model query may try one alternate phrase,
