@@ -1,6 +1,6 @@
-# BuenFin-Mac 0.3.0
+# BuenFin-Mac 0.3.1
 
-El servidor MCP ofrece descubrimiento multilingüe, incorporación de enlaces externos, verificación selectiva y comparación económica con historial local. Consulta [instalación en el Mac, uso desde ChatGPT, cobertura y pruebas comerciales](VERSION-0.3.0.md).
+Busca desde ChatGPT, ejecuta lecturas autorizadas en el Mac y conserva búsquedas y evidencias en SQLite. La versión 0.3.1 incluye continuación entre chats, consultas externas ejecutables y métricas que separan rutas, lecturas y fichas verificadas. [Instalación, resultados comerciales y relevo del túnel](VERSION-0.3.1.md). [Versión anterior](VERSION-0.3.0.md).
 
 ## Crawler y comparador anteriores
 
