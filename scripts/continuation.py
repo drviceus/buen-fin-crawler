@@ -88,6 +88,7 @@ def pending(run, offset=0):
         stat["consultas_desconocidas"] += r.get("consultas_http") is None
     for stat in stats.values():
         stat["publicaciones_unicas"] = len(stat.pop("ids"))
+    domains = sorted({discovery.host(json.loads(r["payload"])["url"]) for r in evidence})
     found = {r["id"] for r in evidence}
     verified = {r["id"] for r in verified_rows if catalog.view(r,args["productos"][r["product"]])["estado"]=="verificada"}
     rejected, useful = set(),set()
@@ -104,6 +105,7 @@ def pending(run, offset=0):
             "siguiente_desplazamiento_tareas":offset+8 if len(pending_rows)>8 else None,
             "tiendas_con_lectura_http_local":sorted({r["tienda"] for r in local if (r.get("consultas_http") or 0)>0}),
             "tiendas_con_consulta_externa_reportada":sorted({r["market"] for r in returned}),
+            "dominios_con_publicaciones_incorporadas":domains,
             "ofertas_externas_unicas":len(found),"externas_utiles":len(useful),"externas_verificadas":len(verified),
             "falsos_positivos_externos":len(rejected),"por_tienda_local":stats,"cobertura_local":local,
             "instruccion":"ChatGPT ejecuta una opción por tarea e incorpora fuente, continuacion, tarea, resultado y fichas. Usa TinyFish solo con modalidad gratuita confirmada."},args
@@ -167,8 +169,8 @@ def ingest(args):
                     discovery.enqueue(c,run,row["product"],target,domains[:3])
                 # A no-result exact-model query may try one alternate phrase,
                 # not cycle through broad category-only queries.
-                attempts = c.execute("SELECT COUNT(*) FROM task031 WHERE run=? AND product=? AND market=?",
-                                     (run,row["product"],row["market"])).fetchone()[0]
+                attempts = c.execute("SELECT COUNT(*) FROM task031 WHERE run=? AND product=? AND market=? AND (? != 'independiente' OR query NOT LIKE 'site:%')",
+                                     (run,row["product"],row["market"],row["market"])).fetchone()[0]
                 if not (row["market"]=="independiente" and discovery.scoped_domain(row["query"])) and outcome not in ("error","parcial") and attempts < 2 and not any(v["estado"]!="descartada" for v in views):
                     prefix = "site:"+MARKETS[row["market"]].domain+" " if row["market"] in MARKETS else ""
                     for phrase in queries(target,row["market"])[:4]:
@@ -177,10 +179,15 @@ def ingest(args):
                         if c.execute("INSERT OR IGNORE INTO task031(run,id,product,market,query) VALUES (?,?,?,?,?)",
                                      (run,new,row["product"],row["market"],q)).rowcount:
                             break
+        selected = list(dict.fromkeys(r["url"] for r in offers))[:6]
+        if run and json.loads(row["args"]).get("modo") == "descubrimiento":
+            target = json.loads(row["args"])["productos"][row["product"]]
+            shortlist_rows = [catalog.view(c.execute("SELECT * FROM offer WHERE id=?",(i,)).fetchone(),target) for i in ids]
+            selected = discovery.shortlist(shortlist_rows)
         return {"continuacion":run,"recibidas":len(records),"sin_ficha":len(records)-len(offers),"publicaciones_distintas":len(ids),"ids":ids,
-                "siguiente":"verificar_fichas" if ids else "buscar_lote",
-                "argumentos_verificar":{"urls":list(dict.fromkeys(r["url"] for r in offers))[:6],
-                    **({"continuacion":run,"tarea":task} if run else {})} if ids else None}
+                "siguiente":"verificar_fichas" if selected else "buscar_lote",
+                "argumentos_verificar":{"urls":selected,
+                    **({"continuacion":run,"tarea":task} if run else {})} if selected else None}
 
 def verification_target(run,task,urls):
     with catalog.database() as c:
