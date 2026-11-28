@@ -71,11 +71,11 @@ class Discovery(unittest.TestCase):
             self.assertEqual(crawler.call_args.kwargs["seed_urls"],[AMZ])
             self.assertEqual(crawler.call_args.kwargs["max_details"],0)
             self.assertEqual(r["cobertura"][0]["observaciones"][0]["estado"],"verificada")
-        with patch("buenfin_mcp.search",return_value=dict(response,candidates=[],other_details=[row])):
+        with patch("buenfin_mcp.search",return_value=dict(response,candidates=[],other_details=[dict(row,seller="Otro vendedor")])):
             r=amazon_batch.verify(TARGET,[AMZ])
             # An ineligible result cannot manufacture a positive verification.
             with catalog.database() as c:
-                self.assertTrue(c.execute("SELECT payload FROM offer WHERE id=?",(r[0]["ids"][0],)).fetchone())
+                self.assertEqual(catalog.view(c.execute("SELECT * FROM offer WHERE id=?",(r[0]["ids"][0],)).fetchone(),TARGET)["estado"],"pendiente")
 
     def test_shortlist_keeps_evidence_and_currency(self):
         rows=[{"url":"https://example.org/products/a","estado":"descartada","precio":"1","moneda":"MXN"},
