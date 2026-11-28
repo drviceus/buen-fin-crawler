@@ -17,6 +17,12 @@ class Tests(unittest.TestCase):
     def test_amazon_search(self):
         html='<div data-component-type="s-search-result" data-asin="B0D84C644J"><h2>Seiko SRPK87</h2></div>'*2
         self.assertEqual(len(parse_search(html,AMZ,'amazon')),1)
+    def test_amazon_preserve_card_title(self):
+        html='<div data-component-type="s-search-result" data-asin="B0012336NM"><h2><span>Canon G3170 multifuncional</span></h2><a href="/dp/B0012336NM">$2,999</a><a href="/dp/B0012336NM">Ver detalles</a></div>'
+        cards=parse_search(html,AMZ,'amazon')
+        self.assertEqual(len(cards),1)
+        self.assertEqual(cards[0]['title'],'Canon G3170 multifuncional')
+        self.assertTrue(model_match(cards[0]['title'],['G3170']))
     def test_ml_search(self):
         html='<a class="poly-component__title" href="'+ML+'">Seiko SRPK87</a>'
         self.assertEqual(parse_search(html,ML,'mercadolibre')[0]['url'],ML)
