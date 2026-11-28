@@ -93,5 +93,9 @@ def identity(url):
     p = urlsplit(url)
     asin = re.search(AMAZON, p.path, re.I)
     if asin and any(p.hostname in (m.domain, "www." + m.domain) for m in MARKETS.values() if m.path == AMAZON):
-        return urlunsplit(("https", p.hostname.removeprefix("www."), "/dp/" + asin[0].strip("/").split("/")[-1].upper(), p.query, ""))
+        # ASIN already identifies the selected product. Keep seller and
+        # explicit variant selectors, remove presentation-only th/psc.
+        pairs = [(k,v) for k,v in parse_qsl(p.query, keep_blank_values=True)
+                 if k.lower() not in {"th","psc"}]
+        return urlunsplit(("https", p.hostname.removeprefix("www."), "/dp/" + asin[0].strip("/").split("/")[-1].upper(), urlencode(sorted(pairs)), ""))
     return url

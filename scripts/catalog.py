@@ -5,7 +5,7 @@ import os
 import re
 import sqlite3
 import time
-from search_terms import classify, fold, queries
+from search_terms import classify, fold, queries, market_relevant
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -162,12 +162,20 @@ def lookup(conn, target, markets, limit, offset=0):
     sql = f"""SELECT *, ({score}) AS relevance FROM offer WHERE market IN ({placeholders}) {index_clause}
               AND relevance > 0 ORDER BY relevance DESC, at DESC, id"""
     observations, excluded = [], []
+    # Hide historical duplicate display keys without rewriting IDs/history.
+    # Distinct sellers, conditions and explicit variants remain separate.
+    seen_amazon = set()
     for row in conn.execute(sql,[*words,*markets,*index_values]):
         value = view(row,target)
         if value["estado"] == "descartada":
             if len(excluded)<8:
                 excluded.append(value)
             continue
+        if row["market"].startswith("amazon_"):
+            key = offer_key(row["market"],value["url"],value)
+            if key in seen_amazon:
+                continue
+            seen_amazon.add(key)
         if offset:
             offset -= 1
             continue
@@ -191,7 +199,7 @@ def plan(args, log=True):
             qs = queries(target)
             products.append({"producto": target, "consultas": qs, "observaciones": found, "hay_mas": more, "descartadas_muestra":excluded,
                              "ampliacion": sum(r["estado"] != "descartada" for r in found) < limit,
-                             "rutas": {m: MARKETS[m].discovery(queries(target,m)[0]) for m in priority if m in MARKETS}})
+                             "rutas": {m: MARKETS[m].discovery(queries(target,m)[0]) for m in priority if m in MARKETS and market_relevant(target,m)}})
         if log:
             c.execute("INSERT INTO searches VALUES (?,?,?)", (time.time(), json.dumps(args, ensure_ascii=False),
                                                           sum(len(p["observaciones"]) for p in products)))

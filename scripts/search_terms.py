@@ -19,7 +19,7 @@ ALIASES = {"carteras":"cartera","billetera":"cartera","wallets":"wallet","corbat
 JP = {"amazon_jp","rakuten","yahoo_shopping","yahoo_auctions","yahoo_flea","mercari","rakuma","shinei","kakaku","seiko_jp"}
 EN = {"otaa","tie_store","frederick_thomas","amazon_us","ebay","aliexpress","akeeni","nordstrom","shopify","independiente","buyee","zenmarket"}
 FAMILIES = {"accesorio":r"phone mount|phone stand|soporte (?:de|para) (?:telefono|celular)|funda para|ケースのみ",
-            "consumible":r"ink bottle|ink cartridge|botella de tinta|cartucho|tinta para|トナー|インクカートリッジ",
+            "consumible":r"ink bottle|ink cartridge|botella de tinta|cartucho|tinta para|kit (?:de )?(?:[0-9]+ )?tintas?\b|\btintas? (?:gi[- ]?\d+|g\d+|(?:negra|magenta|cian|amarilla) (?:de )?\d+)|トナー|インクカートリッジ",
             "repuesto":r"replacement (?:for|part)|repuesto para|pieza de repuesto|交換用",
             "accesorio_textil":r"帯締め|帯留め|obijime|tie clip|alfiler de corbata",
             "compatible":r"compatible (?:con|with|para)"}
@@ -75,6 +75,30 @@ def queries(t, market=None):
     return list(dict.fromkeys(s.strip() for s in phrases if s.strip()))
 
 
+
+# Specialised storefronts cannot supply unrelated brands/categories. General
+# marketplaces remain eligible; unknown intent is not silently excluded.
+def market_relevant(target, market):
+    rules = {
+        "akeeni": (("akeeni",), r"\bxsto\b|\bwallet\b"),
+        "seiko_mx": (("seiko",), r"\b(?:seiko|srp[a-z]?\d+|sbsa\d+|watch)\b"),
+        "seiko_jp": (("seiko",), r"\b(?:seiko|srp[a-z]?\d+|sbsa\d+|watch)\b"),
+        "canon_mx": (("canon",), r"\b(?:canon|printer|pixma|megatank|g\d{4})\b"),
+        "otaa": (("otaa",), r"\b(?:tie|necktie|bow tie)\b"),
+        "tie_store": (("the tie store","tie store"), r"\b(?:tie|necktie|bow tie)\b"),
+        "frederick_thomas": (("frederick thomas",), r"\b(?:tie|necktie|bow tie)\b"),
+    }
+    if market not in rules:
+        return True
+    brands, regex = rules[market]
+    brand = fold(target.get("marca", "")).strip()
+    if brand:
+        return brand in brands
+    facts = translate(" ".join(target.get(k,"") for k in
+                      ("modelo","referencia","descripcion","categoria","caracteristicas")), "en")
+    return not facts or bool(re.search(regex, facts))
+
+
 def classify(r,t):
     title = fold(r.get("titulo",""))
     facts = " ".join(str(r.get(k,"")) for k in ("titulo","marca","modelo","referencia","variante","categoria","caracteristicas","condicion"))
@@ -106,7 +130,16 @@ def classify(r,t):
         if t.get(field):
             terms = translate(t[field],"en").split()
             if any(not re.search(pattern(w),evidence) for w in terms if w not in {"de","para","the","talla","size"}):
-                signals.append(field+"_pendiente")
+                # The first-party Seiko catalogue uses bare references as
+                # titles. Infer only the known watch class, never a size,
+                # material, suffix or other requested characteristic.
+                trusted_watch = (field == "categoria" and terms == ["watch"]
+                    and r.get("fuente") == "ficha_local" and r.get("comprobada") is True
+                    and r.get("tienda") == "seiko_mx" and actual == brand == "seiko"
+                    and exact and re.fullmatch(r"(?:srp[a-z]?\d+|sbsa\d+)[a-z0-9]*",fold(r.get("modelo","")))
+                    and not any(x.startswith("tipo_") for x in signals))
+                if not trusted_watch:
+                    signals.append(field+"_pendiente")
     # For an accessory request a product with the same model can be relevant;
     # only an explicitly incompatible product class counts as a false positive.
     known_target = any(re.search(pattern(w),translate(request,"en")) for w in ("wallet","printer","watch","sneakers","tie","hoodie","clothing"))

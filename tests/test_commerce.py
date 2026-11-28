@@ -47,7 +47,7 @@ class Commerce(unittest.TestCase):
     def test_protocol_backwards_compatible(self):
         names = {t["name"] for t in buenfin_mcp.dispatch("tools/list", {})["tools"]}
         self.assertTrue({"estado_buenfin", "buscar_productos", *tools.REGISTRY} <= names)
-        self.assertEqual(buenfin_mcp.dispatch("initialize", {})["serverInfo"]["version"], "0.3.1")
+        self.assertEqual(buenfin_mcp.dispatch("initialize", {})["serverInfo"]["version"], "0.3.2")
 
     def test_accessory_found_in_real_canon_trial(self):
         self.add(dict(BASE, titulo="Tinta para Impresora Compatible con Canon G3170", modelo="G3170", marca="Ryscom"))
@@ -160,7 +160,10 @@ class Commerce(unittest.TestCase):
 
     def test_all_market_routes_do_not_require_model(self):
         r = call("planificar_busqueda",{"productos":[{"categoria":"merino", "caracteristicas":"cierre completo"}]})
-        self.assertEqual(set(r["productos"][0]["rutas"]),set(MARKETS))
+        self.assertIn("amazon_mx",r["productos"][0]["rutas"])
+        self.assertIn("mercari",r["productos"][0]["rutas"])
+        self.assertNotIn("seiko_mx",r["productos"][0]["rutas"])
+        self.assertNotIn("canon_mx",r["productos"][0]["rutas"])
         with self.assertRaises(ValueError):
             call("planificar_busqueda",{"productos":[{}]})
 

@@ -50,6 +50,9 @@ def prepare(binary,profile):
         raise ValueError("Falta el perfil YAML del túnel o su ejecutable.")
     LOCAL.mkdir(mode=0o700,exist_ok=True)
     value = plist(binary,profile)
+    value["WorkingDirectory"] = str(ROOT)
+    value["StandardOutPath"] = str(LOCAL / "tunnel.log")
+    value["StandardErrorPath"] = str(LOCAL / "tunnel.log")
     value["ProgramArguments"].extend(["--health-file",str(HEALTH)])
     encoded = plistlib.dumps(value)
     subprocess.run(["/usr/bin/plutil","-lint","-"],input=encoded,check=True,stdout=subprocess.DEVNULL)
@@ -85,7 +88,8 @@ def activate(encoded, binary, previous_url):
     try:
         subprocess.run(["launchctl","bootstrap",gui,str(dest)],check=True,capture_output=True)
         bootstrapped = True
-        for _ in range(30):
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
             if ready(binary,HEALTH):
                 print("launchd activo. El túnel confirmó una consulta al plano de control.")
                 return
