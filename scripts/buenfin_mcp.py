@@ -13,11 +13,12 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from store_guard import StoreGuard
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = ROOT / ".venv" / "bin" / "python3"
 CRAWLER = ROOT / "scripts" / "crawler.py"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28")
 TOOLS = [
     {"name": "estado_buenfin", "description": "Comprueba que el puente BuenFin se ejecuta localmente. No consulta tiendas.", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}, "annotations": {"readOnlyHint": True, "openWorldHint": False}},
@@ -62,7 +63,7 @@ def child_environment():
     return {k: os.environ[k] for k in keys if k in os.environ}
 
 def summary(r):
-    fields = ("store", "url", "title", "brand", "seller", "price", "currency", "shipping", "total_before_unconfirmed_taxes", "stock", "condition", "flags", "checked_at", "match")
+    fields = ("store", "url", "title", "brand", "seller", "price", "currency", "shipping", "total_before_unconfirmed_taxes", "stock", "condition", "flags", "checked_at", "match", "source", "cache_age_seconds")
     return {k: r.get(k) for k in fields}
 
 def search(a):
@@ -100,6 +101,7 @@ def search(a):
     return {"receipt": receipt, "execution": "local", "platform": platform.system(),
             "architecture": platform.machine(), "checked_at": report.get("checked_at"),
             "marca": marca, "modelo": modelo, "coverage": report["coverage"],
+            "guard": report.get("guard"),
             "paid_api_calls": report["paid_api_calls"],
             "candidates": [summary(r) for r in candidates],
             "other_details": [summary(r) for r in report["results"] if r["url"] not in urls],
@@ -107,6 +109,7 @@ def search(a):
             "audit": report["audit"],
             "limitations": ["Cobertura limitada a Amazon México y al presupuesto de fichas de esta llamada.",
                             "Coincidencias por modelo pueden incluir accesorios; verificar identidad y filtros.",
+                            "source=cache identifica una observación anterior; no implica disponibilidad actual.",
                             "Impuestos, vendedor, condición y envío desconocidos no deben darse por confirmados."]}
 
 def result(value, is_error=False):
@@ -129,7 +132,7 @@ def dispatch(method, p):
                 return result({"receipt": str(uuid.uuid4()), "execution": "local",
                                "platform": platform.system(), "architecture": platform.machine(),
                                "checked_at": now(), "crawler_installed": CRAWLER.is_file() and PYTHON.is_file(),
-                               "version": VERSION, "paid_api_calls": 0})
+                               "version": VERSION, "paid_api_calls": 0, "guard": StoreGuard().status()})
             if name == "buscar_productos":
                 return result(search(a))
             return result({"error": "Herramienta o argumentos no autorizados."}, True)
