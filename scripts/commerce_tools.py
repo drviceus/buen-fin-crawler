@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 import continuation
 import amazon_batch
 import discovery
+import aggregate_sources
 
 
 def obj(props, required=()):
@@ -72,7 +73,7 @@ TARGET = obj({**{k: string() for k in ("marca", "modelo", "descripcion", "catego
 TIENDA = option([*MARKETS, "independiente"])
 SEARCH = obj({"productos": arr(TARGET, 8), "tiendas": arr(TIENDA, len(MARKETS)+1),
               "limite": integer(1, 30), "desplazamiento": integer(0, 100000),
-              "modo": option(["descubrimiento","completo"])}, ["productos"])
+              "modo": option(["descubrimiento","completo"]), "agregadores":{"type":"boolean"}}, ["productos"])
 BATCH = obj(dict(SEARCH["properties"], continuacion=string(32,"[0-9a-f]{32}"),
                  desplazamiento_tareas=integer(0,10000)))
 MONEY = {"type": "number", "minimum": 0, "maximum": 10**12}
@@ -104,6 +105,8 @@ def plan_read_only(args):
                           "query":prefix+q,"state":"generada"},product["producto"]))
         product["consultas_externas_muestra"] = routes[:4]
         product["rutas_generadas"] = len(routes)
+        if args.get("agregadores"):
+            product["fuentes_agregadas"] = aggregate_sources.routes(product["producto"])
     return plan
 
 
@@ -239,11 +242,12 @@ def metrics(args):
                   ON y.run=t.run AND y.task=t.id WHERE y.at>=? GROUP BY y.source,t.market,y.relevance""",(since,)).fetchall()
         recent = c.execute("SELECT id AS continuacion,at AS fecha_epoch FROM run031 ORDER BY at DESC LIMIT 8").fetchall()
         n = c.execute("SELECT count(*) FROM offer").fetchone()[0]
+        signals = [dict(r) for r in c.execute("SELECT domain AS dominio,COUNT(DISTINCT url) AS senales FROM signal034 WHERE at>=? GROUP BY domain",(since,))]
     usage = resource.getrusage(resource.RUSAGE_SELF)
     return {"proceso_mcp":{"cpu_segundos":usage.ru_utime+usage.ru_stime,
                            "memoria_pico_mib":round(usage.ru_maxrss/(1024**2 if sys.platform=="darwin" else 1024),2)},
             "continuaciones_recientes":[dict(r) for r in recent], "rendimiento_externo_24h":[dict(r) for r in sources],
-            "publicaciones_unicas": n, "ultimas_24h": [dict(r) for r in stats],
+            "publicaciones_unicas": n, "senales_agregadas_24h":signals, "ultimas_24h": [dict(r) for r in stats],
             "consultas_externas_24h":[dict(r) for r in external],"costo_adicional_proveedores":0,
             "busquedas_recientes": [dict(r) for r in searches]}
 
@@ -279,7 +283,7 @@ def import_batch(args):
 
 REGISTRY = {
     "planificar_busqueda": (plan_read_only, SEARCH, "Busca en el historial local y prepara rutas por tienda para varios productos, referencias o descripciones. Sin red.", False),
-    "buscar_lote": (search, BATCH, "Busca en el Mac. modo=descubrimiento evita detalles Amazon hasta seleccionar ASIN, añade dominios aprendidos si se pide independiente. Ejecuta búsquedas externas en ChatGPT, registra con incorporar_lote y reanuda por continuacion.", True),
+    "buscar_lote": (search, BATCH, "Busca en el Mac. modo=descubrimiento evita detalles Amazon hasta seleccionar ASIN; agregadores=true con independiente añade fuentes de ofertas y comparadores como señales separadas. Ejecuta búsquedas externas en ChatGPT, registra con incorporar_lote y reanuda por continuacion.", True),
     "incorporar_fichas": (continuation.ingest, IMPORT,
                           "Registra la fuente, tarea, continuación y resultado, incluso sin hallazgos. Admite variantes_shop, resultados_web o fichas. Devuelve los argumentos de verificación.", False),
     "incorporar_lote": (import_batch, IMPORT_BATCH, "Registra hasta 24 recibos de tareas externas en una llamada, cada uno con su resultado y evidencia. No consulta tiendas.", False),

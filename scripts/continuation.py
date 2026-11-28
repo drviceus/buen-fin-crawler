@@ -7,9 +7,11 @@ import catalog
 from marketplaces import MARKETS, listing
 from search_terms import language, queries, market_relevant, classify
 import discovery
+import aggregate_sources
 
 
 def schema(c):
+    aggregate_sources.schema(c)
     c.execute("""CREATE TABLE IF NOT EXISTS run031(id TEXT PRIMARY KEY, at REAL NOT NULL, args TEXT NOT NULL, local TEXT NOT NULL)""")
     c.execute("""CREATE TABLE IF NOT EXISTS task031(run TEXT, id TEXT, product INTEGER, market TEXT,
                  query TEXT, state TEXT DEFAULT 'pendiente', receipt TEXT, PRIMARY KEY(run,id))""")
@@ -40,6 +42,8 @@ def start(args, reports):
                 key = catalog.signature([i,market,query])
                 c.execute("INSERT INTO task031(run,id,product,market,query) VALUES (?,?,?,?,?)",
                           (run,key,i,market,query))
+            if args.get("agregadores") and "independiente" in markets:
+                aggregate_sources.enqueue(c,run,i,target)
             if args.get("modo") == "descubrimiento" and "independiente" in markets:
                 learned = discovery.directory(c,target)
                 discovery.enqueue(c,run,i,target,[x["dominio"] for x in learned],limit=3)
@@ -51,15 +55,16 @@ def request_for(row,target):
     lang = language(m)
     q = row["query"]
     domain = MARKETS[m].domain if m in MARKETS else discovery.scoped_domain(q) or ""
-    if m == "independiente":
+    if m in {"independiente","agregador"}:
         lang = {"JP":"ja","MX":"es","US":"en"}.get(target.get("mercado"),lang)
     plain = q.removeprefix("site:"+domain+" ").strip()
     choices = {"web":{"query":q}, "tinyfish.search":{"query":plain,"language":lang,
                **({"include_domains":domain} if domain else {})}}
     if m in {"independiente","shopify"} and not discovery.scoped_domain(q):
         choices["shop.search_catalog"] = {"catalog":{"query":plain,"context":{"language":lang}}}
+    extra = {"tipo":"senal_agregada","dominio":domain,"instruccion":"Registrar señales del agregador; resolver enlaces de comerciantes por separado."} if m=="agregador" else {}
     return {"tarea":row["id"],"producto":row["product"],"tienda":m,"estado":row["state"],
-            "ejecutar_una":choices,"alternativas":queries(target,m)[1:4]}
+            "ejecutar_una":choices,"alternativas":queries(target,m)[1:4],**extra}
 
 
 def pending(run, offset=0):
@@ -69,9 +74,11 @@ def pending(run, offset=0):
         if row is None:
             raise ValueError("Continuación desconocida.")
         args, local = json.loads(row["args"]), json.loads(row["local"])
+        aggregate = aggregate_sources.summary(c,run)
         counts = dict(c.execute("SELECT state,count(*) FROM task031 WHERE run=? GROUP BY state",(run,)))
         pending_rows = c.execute("""SELECT * FROM task031 WHERE run=? AND state IN ('pendiente','parcial','error')
-               ORDER BY CASE state WHEN 'error' THEN 1 ELSE 0 END, rowid LIMIT 9 OFFSET ?""",(run,offset)).fetchall()
+               ORDER BY CASE state WHEN 'error' THEN 2 WHEN 'parcial' THEN 1 ELSE 0 END,
+               CASE market WHEN 'agregador' THEN 0 ELSE 1 END, rowid LIMIT 9 OFFSET ?""",(run,offset)).fetchall()
         verified_rows = c.execute("""SELECT v.task,v.url,t.product,o.* FROM verify031 v JOIN task031 t
                   ON t.run=v.run AND t.id=v.task JOIN offer o ON o.id=v.offer WHERE v.run=?""",(run,)).fetchall()
         returned = c.execute("""SELECT DISTINCT t.market FROM task031 t JOIN receipt031 r ON t.run=r.run AND t.id=r.task
@@ -100,7 +107,7 @@ def pending(run, offset=0):
             rejected.add(r["id"])
         elif v["estado"] != "descartada":
             useful.add(r["id"])
-    return {"continuacion":run, "tareas_por_estado":counts,
+    return {"continuacion":run, "tareas_por_estado":counts, **aggregate,
             "pendientes":[request_for(r,args["productos"][r["product"]]) for r in pending_rows[:8]],
             "siguiente_desplazamiento_tareas":offset+8 if len(pending_rows)>8 else None,
             "tiendas_con_lectura_http_local":sorted({r["tienda"] for r in local if (r.get("consultas_http") or 0)>0}),
@@ -126,6 +133,8 @@ def ingest(args):
             row = c.execute("SELECT t.*,r.args FROM task031 t JOIN run031 r ON r.id=t.run WHERE t.run=? AND t.id=?",(run,task)).fetchone()
             if row is None:
                 raise ValueError("La tarea no pertenece a esta continuación.")
+            if row["market"] == "agregador":
+                return aggregate_sources.ingest(c,row,args,records)
             for offer in records:
                 m,cleaned,_ = listing(offer["url"])
                 scope = discovery.scoped_domain(row["query"]) if row["market"] == "independiente" else None
@@ -141,6 +150,8 @@ def ingest(args):
         offers = []
         for r in records:
             market,_,direct = listing(r["url"])
+            if run and json.loads(row["args"]).get("agregadores") and aggregate_sources.domain_for(r["url"]):
+                continue  # Aggregator signals belong to a distinct task, never the offer table.
             if "resultados_web" in args and market!="independiente" and not direct:
                 continue
             offers.append(r)

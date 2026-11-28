@@ -22,13 +22,13 @@ def request(market, route):
         app, key = secret("BuenFin.Rakuten.AppID"),secret("BuenFin.Rakuten.AccessKey")
         if not app or not key:
             return None
-        params = {"applicationId":app,"keyword":keyword,"hits":20,"formatVersion":2,"format":"json"}
+        params = {"applicationId":app,"keyword":keyword,"hits":30,"formatVersion":2,"format":"json"}
         headers = {"accessKey":key}
     else:
         app = secret("BuenFin.YahooShopping.ClientID")
         if not app:
             return None
-        params = {"appid":app,"query":parse_qs(parts.query)["p"][0],"results":20}
+        params = {"appid":app,"query":parse_qs(parts.query)["p"][0],"results":50}
         headers = {}
     return ENDPOINT[market]+"?"+urlencode(params),headers
 
@@ -42,7 +42,7 @@ def rows(market, body):
             seller,reference,stock = item.get("shopName"),item.get("itemCode"),item.get("availability")
         else:
             link,title,price = item.get("url"),item.get("name"),item.get("price")
-            seller,reference,stock = item.get("seller",{}).get("name"),item.get("code"),item.get("inStock")
+            seller,reference,stock = item.get("seller",{}).get("name"),item.get("janCode") or item.get("code"),item.get("inStock")
         try:
             origin,url,direct = listing(link)
         except ValueError:
@@ -50,6 +50,6 @@ def rows(market, body):
         if market!=origin or not direct or not title:
             continue
         vals = {"url":url,"titulo":title[:300],"precio":price,"moneda":"JPY","referencia":reference,
-                "vendedor":seller,"stock":{1:"disponible",0:"agotado"}.get(stock,"desconocido")}
+                "vendedor":seller,"condicion":{"new":"nuevo","used":"usado"}.get(item.get("condition")),"tipo_evidencia":"catalogo","stock":{1:"disponible",0:"agotado"}.get(stock,"desconocido")}
         results.append({k:v for k,v in vals.items() if v is not None})
     return results
