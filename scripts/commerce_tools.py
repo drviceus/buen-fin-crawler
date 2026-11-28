@@ -10,6 +10,7 @@ from search_terms import queries, market_relevant
 from concurrent.futures import ThreadPoolExecutor
 import continuation
 import amazon_batch
+import discovery
 
 
 def obj(props, required=()):
@@ -67,10 +68,11 @@ def validate(value, schema, path="argumentos"):
 
 
 TARGET = obj({**{k: string() for k in ("marca", "modelo", "descripcion", "categoria", "caracteristicas", "referencia")},
-              "alternativas": arr(string(), 8)})
+              "alternativas": arr(string(), 8), "mercado": option(["MX","JP","US","global"])})
 TIENDA = option([*MARKETS, "independiente"])
 SEARCH = obj({"productos": arr(TARGET, 8), "tiendas": arr(TIENDA, len(MARKETS)+1),
-              "limite": integer(1, 30), "desplazamiento": integer(0, 100000)}, ["productos"])
+              "limite": integer(1, 30), "desplazamiento": integer(0, 100000),
+              "modo": option(["descubrimiento","completo"])}, ["productos"])
 BATCH = obj(dict(SEARCH["properties"], continuacion=string(32,"[0-9a-f]{32}"),
                  desplazamiento_tareas=integer(0,10000)))
 MONEY = {"type": "number", "minimum": 0, "maximum": 10**12}
@@ -102,6 +104,9 @@ def plan_read_only(args):
                           "query":prefix+q,"state":"generada"},product["producto"]))
         product["consultas_externas_muestra"] = routes[:4]
         product["rutas_generadas"] = len(routes)
+        if args.get("modo") == "descubrimiento":
+            with catalog.database() as c:
+                product["comercios_aprendidos"] = discovery.directory(c,product["producto"])
     return plan
 
 
@@ -138,13 +143,18 @@ def search(args):
     first = list(dict.fromkeys(first))
     # The legacy Amazon crawler has its own guard. Run it concurrently
     # only with distinct domains; no Amazon regional workers overlap.
+    def amazon_worker():
+        if args.get("modo") == "descubrimiento":
+            return amazon_batch.run(legacy[0], discovery_only=True)
+        return amazon_batch.run(legacy[0])
+
     def initial_batch():
         return batch(first[:6]) if first else []
 
     concurrent = bool(legacy and first and not any(j[0].startswith("amazon_") for j in first))
     if concurrent:
         with ThreadPoolExecutor(max_workers=2) as pool:
-            amazon_future = pool.submit(amazon_batch.run, legacy[0])
+            amazon_future = pool.submit(amazon_worker)
             reports = initial_batch()
             amazon_report = amazon_future.result()
     else:
@@ -156,11 +166,11 @@ def search(args):
     if budget and more:
         reports.extend(batch(more[:budget]))
     if legacy:
-        reports.append(amazon_report if concurrent else amazon_batch.run(legacy[0]))
+        reports.append(amazon_report if concurrent else amazon_worker())
     final = catalog.plan(args)
     run = continuation.start(args,reports)
     status,_ = continuation.pending(run)
-    return dict(status, productos=final["productos"], cobertura=reports,
+    return dict(status, productos=final["productos"], cobertura=reports, modo=args.get("modo","completo"),
                 consultas_de_fuente_pendientes=max(0,len(first)-6)+max(0,len(more)-budget)+max(0,len(legacy)-1),
                 llamadas_de_pago=0)
 
