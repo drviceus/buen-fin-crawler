@@ -181,14 +181,23 @@ def verify(args):
     if bool(run)!=bool(task):
         raise ValueError("Indica continuacion y tarea juntas.")
     target = continuation.verification_target(run,task,args["urls"]) if run else args.get("producto")
-    jobs, pending = [], []
+    from live_sources import allowed
+    jobs, pending, amazon = [], [], []
+    authorized = allowed()
     for raw in dict.fromkeys(args["urls"]):
         m, url, direct = listing(raw)
-        if direct:
+        if direct and m == "amazon_mx" and "amazon_crawler" in authorized and target and target.get("marca") and target.get("modelo"):
+            amazon.append(url)
+        elif direct:
             jobs.append((m, url, "detail"))
         else:
             pending.append({"url": url, "resultado": "enlace_sin_adaptador_de_ficha"})
-    reports = batch(jobs) + pending
+    if amazon and jobs and not any(j[0].startswith("amazon_") for j in jobs):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            future = pool.submit(amazon_batch.verify,target,amazon)
+            reports = batch(jobs) + future.result() + pending
+    else:
+        reports = batch(jobs) + (amazon_batch.verify(target,amazon) if amazon else []) + pending
     with catalog.database() as c:
         for report in reports:
             ids = report.get("ids", [])
