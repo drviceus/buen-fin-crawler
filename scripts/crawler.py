@@ -62,7 +62,7 @@ def parse_search(html,url,store):
     doc=soup(html); out=[]
     if store=='amazon':
         for c in doc.select('[data-component-type="s-search-result"][data-asin], .s-result-item[data-asin], [data-asin][data-index]'):
-            asin=c.get('data-asin'); title=txt(c,'h2, [data-cy="title-recipe"], a.a-link-normal.s-line-clamp-2, .a-size-base-plus.a-color-base')
+            asin=c.get('data-asin'); title=txt(c,'h2 span, h2, [data-cy="title-recipe"] h2, [data-cy="title-recipe"], a.a-link-normal.s-line-clamp-2, .a-size-base-plus.a-color-base')
             if re.fullmatch(r'[A-Z0-9]{10}',asin or '',re.I) and title: out.append({'url':f'https://www.amazon.com.mx/dp/{asin}','title':title})
         for a in doc.select('a[href*="/dp/"], a[href*="/gp/product/"]'):
             href=urljoin(url,a.get('href','')); title=a.get('aria-label') or a.get_text(' ',strip=True)
@@ -76,7 +76,13 @@ def parse_search(html,url,store):
         for a in doc.select('a[href]'):
             href=a.get('href',''); title=a.get_text(' ',strip=True) or a.get('aria-label','')
             if title and re.search(r'/pdp/|/ip/|/product/|\.html(?:\?|$)',href,re.I): out.append({'url':urljoin(url,href),'title':title})
-    return list({canonical(x['url']):dict(x,url=canonical(x['url'])) for x in out if valid_domain(x['url'],store)}.values())
+    # Keep the structured card title instead of overwriting it with later price/review links.
+    unique={}
+    for x in out:
+        if not valid_domain(x['url'],store): continue
+        u=canonical(x['url'])
+        if u not in unique: unique[u]=dict(x,url=u)
+    return list(unique.values())
 
 def products_jsonld(doc):
     def walk(v):
@@ -191,6 +197,7 @@ def run(args):
                     seen.add(url)
                     html,event=load_page(page,url,args.timeout)
                     event.update(store=store,stage='detail',model=model,origin=origin)
+                    print(f'[{store}] {model} detail: {event["result"]}',flush=True,file=__import__('sys').stderr)
                     if html and valid_domain(page.url,store):
                         r=parse_detail(html,page.url,store,[model])
                         if r['match'] and r['price'] is not None:
@@ -217,7 +224,8 @@ def run(args):
                         break
                     cards=parse_search(html,url,store)
                     exact=[x for x in cards if model_match(x['title'],[model])]
-                    event.update(cards=len(cards),matched_cards=len(exact))
+                    event.update(cards=len(cards),matched_cards=len(exact),sample_titles=[c['title'][:240] for c in cards[:8]])
+                    print(f'[{store}] {model} page {i}: {len(cards)} cards, {len(exact)} matches',flush=True,file=__import__('sys').stderr)
                     if not cards: event['result']='unverified_search'
                     audit.append(event)
                     matches.extend(exact)
