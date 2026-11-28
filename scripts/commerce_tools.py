@@ -6,7 +6,8 @@ import time
 import catalog
 from landed_cost import quote
 from marketplaces import MARKETS, SHOP_STORES, listing
-from search_terms import queries
+from search_terms import queries, market_relevant
+from concurrent.futures import ThreadPoolExecutor
 import continuation
 import amazon_batch
 
@@ -92,6 +93,8 @@ def plan_read_only(args):
     for i, product in enumerate(plan["productos"]):
         routes = []
         for market in args.get("tiendas",list(MARKETS)+["independiente"]):
+            if not market_relevant(product["producto"], market):
+                continue
             q = queries(product["producto"],market)[0]
             prefix = "site:"+MARKETS[market].domain+" " if market in MARKETS else ""
             key = catalog.signature([i,market,prefix+q])
@@ -118,6 +121,8 @@ def search(args):
     for product in preliminary["productos"]:
         target = product["producto"]
         for market in product["rutas"]:
+            if not market_relevant(target, market):
+                continue
             if market not in sources and market+"_api" not in sources and not (market=="amazon_mx" and "amazon_crawler" in sources):
                 continue
             terms = queries(target,market)
@@ -125,25 +130,33 @@ def search(args):
                 if explicit and target.get("marca") and target.get("modelo"):
                     legacy.append(target)
                 continue
-            specialty = {"akeeni":("akeeni","xsto"),"seiko_mx":("seiko","srpk","srpe","sbsa")}
-            specialty.update({k:("tie","knit","corbata","necktie") for k in SHOP_STORES if k!="seiko_mx"})
-            if not explicit and market in specialty and not any(
-                    term in q.casefold() for q in terms for term in specialty[market]):
-                continue
             routes = [MARKETS[market].discovery(q) for q in terms]
             jobs = [(market,url,"search") for url in routes if url.startswith("https://")]
             if jobs:
                 first.append(jobs[0])
                 expansion.extend((jobs[0],job) for job in jobs[1:])
     first = list(dict.fromkeys(first))
-    reports = batch(first[:6]) if first else []
+    # The legacy Amazon crawler has its own guard. Run it concurrently
+    # only with distinct domains; no Amazon regional workers overlap.
+    def initial_batch():
+        return batch(first[:6]) if first else []
+
+    concurrent = bool(legacy and first and not any(j[0].startswith("amazon_") for j in first))
+    if concurrent:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            amazon_future = pool.submit(amazon_batch.run, legacy[0])
+            reports = initial_batch()
+            amazon_report = amazon_future.result()
+    else:
+        reports = initial_batch()
+        amazon_report = None
     empty = {(r["tienda"],r["url"],"search") for r in reports if r["resultado"] in ("ok","sin_evidencia","cache") and not r["ids"]}
     more = list(dict.fromkeys(job for parent,job in expansion if parent in empty and job not in first))
     budget = max(0,6-len(reports))
     if budget and more:
         reports.extend(batch(more[:budget]))
     if legacy:
-        reports.append(amazon_batch.run(legacy[0]))
+        reports.append(amazon_report if concurrent else amazon_batch.run(legacy[0]))
     final = catalog.plan(args)
     run = continuation.start(args,reports)
     status,_ = continuation.pending(run)
@@ -230,11 +243,30 @@ IMPORT = obj({"fuente":string(80),"fichas":arr(OFFER,100,0),"variantes_shop":arr
               "resultado":option(["con_resultados","parcial","sin_resultados","error"]),"nota":string(300),"adjuntar_evidencia":{"type":"boolean"},
               "segundos":{"type":"number","minimum":0,"maximum":86400}},["fuente"])
 
+# Preserve the existing single-task interface. A separate batch call accepts
+# a bounded list of the same validated receipts, with independent transactions.
+IMPORT_BATCH = obj({"tareas": arr(IMPORT, 24)}, ["tareas"])
+
+
+def import_batch(args):
+    from sqlite3 import Error as SQLiteError
+    results = []
+    for item in args["tareas"]:
+        try:
+            answer = continuation.ingest(item)
+            results.append({"tarea": item.get("tarea"), "ok": True, "resultado": answer})
+        except (ValueError, KeyError, RuntimeError, SQLiteError) as exc:
+            results.append({"tarea": item.get("tarea"), "ok": False, "error": str(exc)[:300]})
+    return {"procesadas": len(results), "correctas": sum(r["ok"] for r in results),
+            "resultados": results}
+
+
 REGISTRY = {
     "planificar_busqueda": (plan_read_only, SEARCH, "Busca en el historial local y prepara rutas por tienda para varios productos, referencias o descripciones. Sin red.", False),
     "buscar_lote": (search, BATCH, "Busca en el Mac. Ejecuta en ChatGPT una opción de cada tarea pendiente, registra el resultado con incorporar_fichas y reanuda pasando solo continuacion.", True),
     "incorporar_fichas": (continuation.ingest, IMPORT,
                           "Registra la fuente, tarea, continuación y resultado, incluso sin hallazgos. Admite variantes_shop, resultados_web o fichas. Devuelve los argumentos de verificación.", False),
+    "incorporar_lote": (import_batch, IMPORT_BATCH, "Registra hasta 24 recibos de tareas externas en una llamada, cada uno con su resultado y evidencia. No consulta tiendas.", False),
     "verificar_fichas": (verify, obj({"urls": arr(URL, 6), "producto": TARGET,"continuacion":string(32,"[0-9a-f]{32}"),"tarea":ID}, ["urls"]),
                          "Consulta fichas permitidas y guarda evidencia fechada, variantes y cobertura.", True),
     "comparar_costos": (compare, obj({"ofertas": arr(obj({"id": ID,"costos": COSTS}, ["id"]), 50),
