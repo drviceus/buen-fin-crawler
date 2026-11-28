@@ -1,7 +1,7 @@
 name: BuenFin offline regression
 on:
   pull_request:
-    branches: [buenfin-0.3.1]
+    branches: [buenfin-0.3.1, buenfin-0.3.2-workers]
 permissions:
   contents: read
 concurrency:

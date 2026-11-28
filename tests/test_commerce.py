@@ -47,7 +47,7 @@ class Commerce(unittest.TestCase):
     def test_protocol_backwards_compatible(self):
         names = {t["name"] for t in buenfin_mcp.dispatch("tools/list", {})["tools"]}
         self.assertTrue({"estado_buenfin", "buscar_productos", *tools.REGISTRY} <= names)
-        self.assertEqual(buenfin_mcp.dispatch("initialize", {})["serverInfo"]["version"], "0.3.2")
+        self.assertEqual(buenfin_mcp.dispatch("initialize", {})["serverInfo"]["version"], "0.3.3")
 
     def test_accessory_found_in_real_canon_trial(self):
         self.add(dict(BASE, titulo="Tinta para Impresora Compatible con Canon G3170", modelo="G3170", marca="Ryscom"))

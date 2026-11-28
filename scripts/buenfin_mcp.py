@@ -20,7 +20,7 @@ import sqlite3
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = ROOT / ".venv" / "bin" / "python3"
 CRAWLER = ROOT / "scripts" / "crawler.py"
-VERSION = "0.3.2"
+VERSION = "0.3.3"
 PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28")
 TOOLS = [
     {"name": "estado_buenfin", "description": "Comprueba que el puente BuenFin se ejecuta localmente. No consulta tiendas.", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}, "annotations": {"readOnlyHint": True, "openWorldHint": False}},
@@ -68,7 +68,7 @@ def summary(r):
     fields = ("store", "url", "title", "brand", "seller", "price", "currency", "shipping", "total_before_unconfirmed_taxes", "stock", "condition", "flags", "checked_at", "match", "source", "cache_age_seconds")
     return {k: r.get(k) for k in fields}
 
-def search(a, include_cards=False):
+def search(a, include_cards=False, max_details=5, seed_urls=None):
     marca, modelo, pages, include, exclude = arguments(a)
     if not PYTHON.is_file() or not CRAWLER.is_file():
         raise RuntimeError("No se encontró el crawler o su entorno .venv.")
@@ -76,8 +76,12 @@ def search(a, include_cards=False):
     with tempfile.TemporaryDirectory(prefix="buenfin-mcp-") as tmp:
         output = Path(tmp) / "result.json"
         cmd = [str(PYTHON), str(CRAWLER), "--brand", marca, "--models", modelo,
-               "--stores", "amazon", "--pages", str(pages), "--max-details", "5",
+               "--stores", "amazon", "--pages", str(0 if seed_urls else pages), "--max-details", str(max_details),
                "--timeout", "8", "--delay", "1.5", "--output", str(output)]
+        if seed_urls:
+            seed = Path(tmp) / "seeds.json"
+            seed.write_text(json.dumps([{"store":"amazon","model":modelo,"url":url} for url in seed_urls]), encoding="utf-8")
+            cmd.extend(["--seed-file",str(seed)])
         if include:
             cmd.extend(["--title-include", "|".join(re.escape(x) for x in include)])
         if exclude:

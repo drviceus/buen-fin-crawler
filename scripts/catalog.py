@@ -132,6 +132,11 @@ def view(row, target=None):
     at = row["at"]
     r["fecha"] = datetime.fromtimestamp(at, timezone.utc).isoformat()
     r["estado"] = "pendiente"
+    # External observations remain reports, never local verification.
+    # Ingestion time is not the time a provider saw the page.
+    r["nivel_evidencia"] = ("local" if r.get("comprobada") else
+        {"ficha_abierta":"ficha_externa_reportada","catalogo":"catalogo_externo","indice":"indice"}.get(r.get("tipo_evidencia"),"sin_clasificar"))
+    r["vigencia_evidencia"] = ("reciente" if 0 <= time.time()-at < FRESH else "historica") if r.get("comprobada") or r.get("observado") else "fecha_fuente_desconocida"
     signals, exact, incompatible = classify(r, target or {})
     r["senales"] = signals
     if exact:
@@ -200,6 +205,10 @@ def plan(args, log=True):
             products.append({"producto": target, "consultas": qs, "observaciones": found, "hay_mas": more, "descartadas_muestra":excluded,
                              "ampliacion": sum(r["estado"] != "descartada" for r in found) < limit,
                              "rutas": {m: MARKETS[m].discovery(queries(target,m)[0]) for m in priority if m in MARKETS and market_relevant(target,m)}})
+        if args.get("modo") == "descubrimiento":
+            from discovery import directory
+            for product in products:
+                product["comercios_aprendidos"] = directory(c,product["producto"])
         if log:
             c.execute("INSERT INTO searches VALUES (?,?,?)", (time.time(), json.dumps(args, ensure_ascii=False),
                                                           sum(len(p["observaciones"]) for p in products)))

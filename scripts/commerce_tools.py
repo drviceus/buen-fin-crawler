@@ -10,6 +10,7 @@ from search_terms import queries, market_relevant
 from concurrent.futures import ThreadPoolExecutor
 import continuation
 import amazon_batch
+import discovery
 
 
 def obj(props, required=()):
@@ -67,10 +68,11 @@ def validate(value, schema, path="argumentos"):
 
 
 TARGET = obj({**{k: string() for k in ("marca", "modelo", "descripcion", "categoria", "caracteristicas", "referencia")},
-              "alternativas": arr(string(), 8)})
+              "alternativas": arr(string(), 8), "mercado": option(["MX","JP","US","global"])})
 TIENDA = option([*MARKETS, "independiente"])
 SEARCH = obj({"productos": arr(TARGET, 8), "tiendas": arr(TIENDA, len(MARKETS)+1),
-              "limite": integer(1, 30), "desplazamiento": integer(0, 100000)}, ["productos"])
+              "limite": integer(1, 30), "desplazamiento": integer(0, 100000),
+              "modo": option(["descubrimiento","completo"])}, ["productos"])
 BATCH = obj(dict(SEARCH["properties"], continuacion=string(32,"[0-9a-f]{32}"),
                  desplazamiento_tareas=integer(0,10000)))
 MONEY = {"type": "number", "minimum": 0, "maximum": 10**12}
@@ -138,13 +140,18 @@ def search(args):
     first = list(dict.fromkeys(first))
     # The legacy Amazon crawler has its own guard. Run it concurrently
     # only with distinct domains; no Amazon regional workers overlap.
+    def amazon_worker():
+        if args.get("modo") == "descubrimiento":
+            return amazon_batch.run(legacy[0], discovery_only=True)
+        return amazon_batch.run(legacy[0])
+
     def initial_batch():
         return batch(first[:6]) if first else []
 
     concurrent = bool(legacy and first and not any(j[0].startswith("amazon_") for j in first))
     if concurrent:
         with ThreadPoolExecutor(max_workers=2) as pool:
-            amazon_future = pool.submit(amazon_batch.run, legacy[0])
+            amazon_future = pool.submit(amazon_worker)
             reports = initial_batch()
             amazon_report = amazon_future.result()
     else:
@@ -156,11 +163,11 @@ def search(args):
     if budget and more:
         reports.extend(batch(more[:budget]))
     if legacy:
-        reports.append(amazon_report if concurrent else amazon_batch.run(legacy[0]))
+        reports.append(amazon_report if concurrent else amazon_worker())
     final = catalog.plan(args)
     run = continuation.start(args,reports)
     status,_ = continuation.pending(run)
-    return dict(status, productos=final["productos"], cobertura=reports,
+    return dict(status, productos=final["productos"], cobertura=reports, modo=args.get("modo","completo"),
                 consultas_de_fuente_pendientes=max(0,len(first)-6)+max(0,len(more)-budget)+max(0,len(legacy)-1),
                 llamadas_de_pago=0)
 
@@ -171,14 +178,23 @@ def verify(args):
     if bool(run)!=bool(task):
         raise ValueError("Indica continuacion y tarea juntas.")
     target = continuation.verification_target(run,task,args["urls"]) if run else args.get("producto")
-    jobs, pending = [], []
+    from live_sources import allowed
+    jobs, pending, amazon = [], [], []
+    authorized = allowed()
     for raw in dict.fromkeys(args["urls"]):
         m, url, direct = listing(raw)
-        if direct:
+        if direct and m == "amazon_mx" and "amazon_crawler" in authorized and target and target.get("marca") and target.get("modelo"):
+            amazon.append(url)
+        elif direct:
             jobs.append((m, url, "detail"))
         else:
             pending.append({"url": url, "resultado": "enlace_sin_adaptador_de_ficha"})
-    reports = batch(jobs) + pending
+    if amazon and jobs and not any(j[0].startswith("amazon_") for j in jobs):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            future = pool.submit(amazon_batch.verify,target,amazon)
+            reports = batch(jobs) + future.result() + pending
+    else:
+        reports = batch(jobs) + (amazon_batch.verify(target,amazon) if amazon else []) + pending
     with catalog.database() as c:
         for report in reports:
             ids = report.get("ids", [])
@@ -199,7 +215,7 @@ def compare(args):
                 raise ValueError("Publicación desconocida.")
             offer = catalog.view(row, args.get("producto"))
             costs = quote(offer, case.get("costos", {}), args.get("cambios", {}))
-            rows.append({"id": case["id"], "url": offer["url"], "estado": offer["estado"], "precio_publicado":offer.get("precio"), **costs})
+            rows.append({"id": case["id"], "url": offer["url"], "estado": offer["estado"], "nivel_evidencia":offer["nivel_evidencia"], "vigencia_evidencia":offer["vigencia_evidencia"], "precio_publicado":offer.get("precio"), **costs})
     from decimal import Decimal
     rows.sort(key=lambda r: ({"verificada": 0, "pendiente": 1, "descartada": 2}[r["estado"]],
                              r["total_mxn"] is None, Decimal(r["total_mxn"] or 0)))
@@ -263,7 +279,7 @@ def import_batch(args):
 
 REGISTRY = {
     "planificar_busqueda": (plan_read_only, SEARCH, "Busca en el historial local y prepara rutas por tienda para varios productos, referencias o descripciones. Sin red.", False),
-    "buscar_lote": (search, BATCH, "Busca en el Mac. Ejecuta en ChatGPT una opción de cada tarea pendiente, registra el resultado con incorporar_fichas y reanuda pasando solo continuacion.", True),
+    "buscar_lote": (search, BATCH, "Busca en el Mac. modo=descubrimiento evita detalles Amazon hasta seleccionar ASIN, añade dominios aprendidos si se pide independiente. Ejecuta búsquedas externas en ChatGPT, registra con incorporar_lote y reanuda por continuacion.", True),
     "incorporar_fichas": (continuation.ingest, IMPORT,
                           "Registra la fuente, tarea, continuación y resultado, incluso sin hallazgos. Admite variantes_shop, resultados_web o fichas. Devuelve los argumentos de verificación.", False),
     "incorporar_lote": (import_batch, IMPORT_BATCH, "Registra hasta 24 recibos de tareas externas en una llamada, cada uno con su resultado y evidencia. No consulta tiendas.", False),
