@@ -11,6 +11,7 @@ import catalog
 import commerce_tools as tools
 import continuation
 import japan_api
+import shopify_public
 from instalar_servicio import loopback_port
 from search_terms import queries
 
@@ -118,6 +119,33 @@ class Workflow(unittest.TestCase):
         self.assertEqual((r["moneda"],r["stock"]),("JPY","disponible"))
         y = {"url":"https://store.shopping.yahoo.co.jp/shop/foo.html","name":"着物","inStock":False,"price":100}
         self.assertEqual(japan_api.rows("yahoo_shopping",json.dumps({"hits":[y]}))[0]["stock"],"agotado")
+
+    def test_shop_variant_across_sources_and_sellers(self):
+        url = "https://www.thetiestore.co.uk/products/a-tie?variant=12"
+        shop = {"url":url,"title":"Skinny Knit Tie","id":"gid://shopify/ProductVariant/12","seller":{"name":"The Tie Store"}}
+        imported = tools.call("incorporar_fichas",{"fuente":"Shop","variantes_shop":[shop]})["ids"][0]
+        page = '<meta property="og:price:currency" content="GBP">'
+        data = {"handle":"a-tie","title":"Skinny Knit Tie","variants":[{"id":12,"price":1999,"available":True}]}
+        observed = shopify_public.variants(page,json.dumps(data),url)[0]
+        with catalog.database() as c:
+            key = catalog.record(c,observed,"ficha_local",True)
+            other = catalog.record(c,dict(observed,vendedor="Otro vendedor"),"externa")
+        self.assertEqual(key,imported)
+        self.assertNotEqual(key,other)
+        self.assertEqual((observed["precio"],observed["moneda"]),("19.99","GBP"))
+        self.assertEqual(len(catalog.history({"id":key})["observaciones"]),2)
+
+    def test_source_metrics_deduplicate_and_recover_continuation(self):
+        run = continuation.start({"productos":[TARGET],"tiendas":["akeeni"]},[])
+        task = continuation.pending(run)[0]["pendientes"][0]["tarea"]
+        args = {"continuacion":run,"tarea":task,"fuente":"web","resultado":"parcial","fichas":[{"url":URL,"titulo":"XSTO Wallet"}]}
+        for _ in range(2):
+            tools.call("incorporar_fichas",args)
+        report = tools.call("metricas_buenfin",{})
+        self.assertEqual(report["continuaciones_recientes"][0]["continuacion"],run)
+        self.assertEqual(report["rendimiento_externo_24h"][0]["publicaciones_unicas"],1)
+        self.assertEqual(report["consultas_externas_24h"][0]["consultas"],1)
+        self.assertEqual(continuation.pending(run)[0]["tiendas_con_consulta_externa_reportada"],["akeeni"])
 
     def test_login_health_requires_loopback(self):
         self.assertEqual(loopback_port("http://127.0.0.1:8123"),8123)

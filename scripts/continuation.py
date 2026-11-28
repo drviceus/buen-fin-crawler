@@ -16,6 +16,8 @@ def schema(c):
                  PRIMARY KEY(run,task,url,offer))""")
     c.execute("""CREATE TABLE IF NOT EXISTS receipt031(run TEXT, task TEXT, hash TEXT, at REAL, provider TEXT,
                  outcome TEXT, seconds REAL, PRIMARY KEY(run,task,hash))""")
+    c.execute("""CREATE TABLE IF NOT EXISTS yield031(run TEXT, task TEXT, source TEXT, offer TEXT,
+                 at REAL, relevance TEXT, PRIMARY KEY(run,task,source,offer))""")
     c.execute("""CREATE TABLE IF NOT EXISTS task_offer031(run TEXT, task TEXT, offer TEXT,
                  PRIMARY KEY(run,task,offer))""")
 
@@ -64,7 +66,8 @@ def pending(run, offset=0):
                ORDER BY CASE state WHEN 'error' THEN 1 ELSE 0 END, rowid LIMIT 9 OFFSET ?""",(run,offset)).fetchall()
         verified_rows = c.execute("""SELECT v.task,v.url,t.product,o.* FROM verify031 v JOIN task031 t
                   ON t.run=v.run AND t.id=v.task JOIN offer o ON o.id=v.offer WHERE v.run=?""",(run,)).fetchall()
-        returned = c.execute("""SELECT t.market, t.receipt FROM task031 t WHERE run=? AND state IN ('con_resultados','sin_resultados')""",(run,)).fetchall()
+        returned = c.execute("""SELECT DISTINCT t.market FROM task031 t JOIN receipt031 r ON t.run=r.run AND t.id=r.task
+                                WHERE t.run=?""",(run,)).fetchall()
         evidence = c.execute("""SELECT DISTINCT t.product,t.market,o.* FROM task031 t JOIN task_offer031 x
               ON x.run=t.run AND x.task=t.id JOIN offer o ON o.id=x.offer WHERE t.run=?""",(run,)).fetchall()
     stats = {}
@@ -139,6 +142,10 @@ def ingest(args):
                 c.executemany("INSERT OR IGNORE INTO task_offer031 VALUES (?,?,?)",[(run,task,i) for i in ids])
                 target = json.loads(row["args"])["productos"][row["product"]]
                 views = [catalog.view(c.execute("SELECT * FROM offer WHERE id=?",(i,)).fetchone(),target) for i in ids]
+                c.executemany("""INSERT OR REPLACE INTO yield031 VALUES (?,?,?,?,?,?)""",
+                              [(run,task,args["fuente"],v["id"],receipt["fecha_recepcion"],
+                                "falso_positivo" if v["coincidencia"]=="falso_positivo" else
+                                "util" if v["estado"]!="descartada" else "descartada") for v in views])
                 if outcome not in ("error","parcial") and not any(v["estado"]!="descartada" for v in views):
                     prefix = "site:"+MARKETS[row["market"]].domain+" " if row["market"] in MARKETS else ""
                     for phrase in queries(target,row["market"])[:4]:

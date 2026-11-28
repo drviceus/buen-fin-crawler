@@ -30,7 +30,9 @@ def run(target):
                 continue
             if m!="amazon_mx" or not direct:
                 continue
-            record = {"url":url,"titulo":row.get("title") or target["modelo"]}
+            record = {"url":url}
+            if row.get("title"):
+                record["titulo"] = row["title"]
             for a,b in (("marca","brand"),("vendedor","seller"),("moneda","currency"),("precio","price"),("envio","shipping"),
                         ("observado","checked_at"),("condicion","condition")):
                 if row.get(b) is not None:

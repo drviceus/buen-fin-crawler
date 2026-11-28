@@ -11,7 +11,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from landed_cost import number
-from marketplaces import MARKETS, identity, listing
+from marketplaces import MARKETS, SHOP_STORES, identity, listing
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 DATA = Path(__file__).resolve().parents[1] / ".buen-fin-local"
 FRESH = 600
@@ -56,9 +57,41 @@ def database():
                         conn.execute("""CREATE TRIGGER offer_update AFTER UPDATE OF words ON offer BEGIN
                                       INSERT INTO offer_fts(offer_fts,rowid,words) VALUES('delete',old.rowid,old.words);
                                       INSERT INTO offer_fts(rowid,words) VALUES(new.rowid,new.words); END""")
+            if conn.execute("INSERT OR IGNORE INTO catalog_meta VALUES ('tie_storefronts_031')").rowcount:
+                for row in conn.execute("SELECT id,payload FROM offer WHERE market='independiente'").fetchall():
+                    old = json.loads(row["payload"])
+                    key = listing(old["url"])[0]
+                    if key in SHOP_STORES:
+                        conn.execute("UPDATE offer SET market=?,payload=json_set(payload,'$.tienda',?,'$.ficha',1) WHERE id=?",
+                                     (key,key,row["id"]))
+            conn.execute("CREATE TABLE IF NOT EXISTS store_variant031(identity TEXT PRIMARY KEY,id TEXT NOT NULL)")
+            if conn.execute("INSERT OR IGNORE INTO catalog_meta VALUES ('store_variant_keys_031')").rowcount:
+                for row in conn.execute("SELECT id,market,payload FROM offer WHERE market IN (%s) ORDER BY at DESC" %
+                                        ",".join("?" for _ in SHOP_STORES),tuple(SHOP_STORES)):
+                    r = json.loads(row["payload"])
+                    conn.execute("INSERT OR IGNORE INTO store_variant031 VALUES (?,?)",
+                                 (offer_key(row["market"],r["url"],r),row["id"]))
             yield conn
     finally:
         conn.close()
+
+
+def offer_key(market,url,r):
+    seller = fold(r.get("vendedor", ""))
+    variant = r.get("variante", "")
+    canonical = identity(url)
+    if market in SHOP_STORES:
+        parts = urlsplit(url)
+        url_variant = parse_qs(parts.query).get("variant", [])
+        if len(url_variant)==1 and url_variant[0].isdigit():
+            # Only merge the same direct variant and merchant. A different
+            # seller or condition still has a separate price and history.
+            variant = url_variant[0]
+            canonical = urlunsplit(("https",SHOP_STORES[market][0],parts.path,parts.query,""))
+            owner = fold(SHOP_STORES[market][1])
+            if not seller or re.sub(r"[^a-z0-9]", "", seller)==re.sub(r"[^a-z0-9]", "", owner):
+                seller = owner
+    return signature([canonical, seller, variant, r.get("condicion", "")])
 
 
 def record(conn, raw, source, verified=False, timestamp=None):
@@ -73,7 +106,11 @@ def record(conn, raw, source, verified=False, timestamp=None):
         if when.tzinfo is None or when.timestamp() > at + 5:
             raise ValueError("Se requiere una fecha de observación válida con zona horaria.")
         at = min(at, when.timestamp())
-    key = signature([identity(url), fold(r.get("vendedor", "")), r.get("variante", ""), r.get("condicion", "")])
+    key = offer_key(market,url,r)
+    if market in SHOP_STORES:
+        existing = conn.execute("SELECT id FROM store_variant031 WHERE identity=?", (key,)).fetchone()
+        if existing:
+            key = existing[0]
     r.update(id=key, tienda=market, ficha=direct, comprobada=bool(verified and direct))
     payload = json.dumps(r, ensure_ascii=False, sort_keys=True)
     # Replaying an undated external observation cannot make it fresh again.

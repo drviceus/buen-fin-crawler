@@ -17,7 +17,7 @@ ALIASES = {"carteras":"cartera","billetera":"cartera","wallets":"wallet","corbat
            "estrecha":"delgada","slim":"delgada","prendas":"prenda","japonesas":"japonesa",
            "usadas":"usada","segunda mano":"usada","full zipper":"full zip","zip through":"full zip"}
 JP = {"amazon_jp","rakuten","yahoo_shopping","yahoo_auctions","yahoo_flea","mercari","rakuma","shinei","kakaku","seiko_jp"}
-EN = {"amazon_us","ebay","aliexpress","akeeni","nordstrom","shopify","independiente","buyee","zenmarket"}
+EN = {"otaa","tie_store","frederick_thomas","amazon_us","ebay","aliexpress","akeeni","nordstrom","shopify","independiente","buyee","zenmarket"}
 FAMILIES = {"accesorio":r"phone mount|phone stand|soporte (?:de|para) (?:telefono|celular)|funda para|ケースのみ",
             "consumible":r"ink bottle|ink cartridge|botella de tinta|cartucho|tinta para|トナー|インクカートリッジ",
             "repuesto":r"replacement (?:for|part)|repuesto para|pieza de repuesto|交換用",

@@ -5,7 +5,7 @@ import resource
 import time
 import catalog
 from landed_cost import quote
-from marketplaces import MARKETS, listing
+from marketplaces import MARKETS, SHOP_STORES, listing
 from search_terms import queries
 import continuation
 import amazon_batch
@@ -126,6 +126,7 @@ def search(args):
                     legacy.append(target)
                 continue
             specialty = {"akeeni":("akeeni","xsto"),"seiko_mx":("seiko","srpk","srpe","sbsa")}
+            specialty.update({k:("tie","knit","corbata","necktie") for k in SHOP_STORES if k!="seiko_mx"})
             if not explicit and market in specialty and not any(
                     term in q.casefold() for q in terms for term in specialty[market]):
                 continue
@@ -204,10 +205,15 @@ def metrics(args):
                   sum(r.outcome='error') AS errores, round(sum(r.seconds),3) AS segundos_reportados,
                   count(r.seconds) AS consultas_cronometradas FROM receipt031 r JOIN task031 t
                   ON r.run=t.run AND r.task=t.id WHERE r.at>=? GROUP BY r.provider,t.market""",(since,)).fetchall()
+        sources = c.execute("""SELECT y.source AS fuente,t.market AS tienda,y.relevance AS evaluacion,
+                  COUNT(DISTINCT y.offer) AS publicaciones_unicas FROM yield031 y JOIN task031 t
+                  ON y.run=t.run AND y.task=t.id WHERE y.at>=? GROUP BY y.source,t.market,y.relevance""",(since,)).fetchall()
+        recent = c.execute("SELECT id AS continuacion,at AS fecha_epoch FROM run031 ORDER BY at DESC LIMIT 8").fetchall()
         n = c.execute("SELECT count(*) FROM offer").fetchone()[0]
     usage = resource.getrusage(resource.RUSAGE_SELF)
     return {"proceso_mcp":{"cpu_segundos":usage.ru_utime+usage.ru_stime,
                            "memoria_pico_mib":round(usage.ru_maxrss/(1024**2 if sys.platform=="darwin" else 1024),2)},
+            "continuaciones_recientes":[dict(r) for r in recent], "rendimiento_externo_24h":[dict(r) for r in sources],
             "publicaciones_unicas": n, "ultimas_24h": [dict(r) for r in stats],
             "consultas_externas_24h":[dict(r) for r in external],"costo_adicional_proveedores":0,
             "busquedas_recientes": [dict(r) for r in searches]}
@@ -226,9 +232,9 @@ IMPORT = obj({"fuente":string(80),"fichas":arr(OFFER,100,0),"variantes_shop":arr
 
 REGISTRY = {
     "planificar_busqueda": (plan_read_only, SEARCH, "Busca en el historial local y prepara rutas por tienda para varios productos, referencias o descripciones. Sin red.", False),
-    "buscar_lote": (search, BATCH, "Descubre en el catálogo y amplía con fuentes localmente autorizadas. Devuelve cobertura y rutas externas.", True),
+    "buscar_lote": (search, BATCH, "Busca en el Mac. Ejecuta en ChatGPT una opción de cada tarea pendiente, registra el resultado con incorporar_fichas y reanuda pasando solo continuacion.", True),
     "incorporar_fichas": (continuation.ingest, IMPORT,
-                          "Incorpora enlaces u observaciones de Shop, ChatGPT, TinyFish u otra fuente al catálogo privado. Evidencia externa pendiente.", False),
+                          "Registra la fuente, tarea, continuación y resultado, incluso sin hallazgos. Admite variantes_shop, resultados_web o fichas. Devuelve los argumentos de verificación.", False),
     "verificar_fichas": (verify, obj({"urls": arr(URL, 6), "producto": TARGET,"continuacion":string(32,"[0-9a-f]{32}"),"tarea":ID}, ["urls"]),
                          "Consulta fichas permitidas y guarda evidencia fechada, variantes y cobertura.", True),
     "comparar_costos": (compare, obj({"ofertas": arr(obj({"id": ID,"costos": COSTS}, ["id"]), 50),

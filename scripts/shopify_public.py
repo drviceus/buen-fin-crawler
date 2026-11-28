@@ -4,12 +4,14 @@ import re
 from decimal import Decimal
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 from bs4 import BeautifulSoup
+from marketplaces import listing, SHOP_STORES
 
 
 def variants(html, body, url):
     doc = BeautifulSoup(html, "html.parser")
     currency = doc.select_one('meta[property="og:price:currency"], meta[property="product:price:currency"]')
-    if not currency or currency.get("content") != "MXN":
+    market, _, direct = listing(url)
+    if not direct or market not in SHOP_STORES or not currency or currency.get("content") not in {"USD","GBP","MXN","AUD","CAD","EUR"}:
         return []
     p = urlsplit(url)
     params = parse_qs(p.query)
@@ -28,8 +30,8 @@ def variants(html, body, url):
         sku = str(v.get("sku") or "")
         name = str(data.get("title", ""))
         row = {"url": urlunsplit(("https", p.netloc, p.path, "variant="+vid, "")),
-               "titulo": name[:300], "vendedor": "Seiko México", "marca": data.get("vendor", ""),
-               "variante": str(v.get("public_title") or vid), "moneda": "MXN",
+               "titulo": name[:300], "vendedor": SHOP_STORES[market][1], "marca": data.get("vendor", ""),
+               "variante": str(v.get("public_title") or vid), "moneda": currency["content"],
                "precio": str(Decimal(v["price"]).scaleb(-2)),
                "stock": {True:"disponible", False:"agotado"}.get(v.get("available"),"desconocido")}
         if sku:

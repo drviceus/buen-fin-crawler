@@ -17,6 +17,14 @@ class Market:
         return "site:" + self.domain + " " + query
 
 
+# Merchant-owned Shopify storefronts with public predictive search and product pages.
+SHOP_STORES = {
+    "seiko_mx": ("seikomexico.com", "Seiko México"),
+    "otaa": ("otaa.com", "OTAA"),
+    "tie_store": ("thetiestore.co.uk", "The Tie Store"),
+    "frederick_thomas": ("frederickthomas.co.uk", "Frederick Thomas"),
+}
+
 AMAZON = r"/(?:dp|gp/product)/[A-Z0-9]{10}(?:/|$)"
 MARKETS = {m.key: m for m in (
     Market("amazon_mx", "amazon.com.mx", AMAZON, "https://www.amazon.com.mx/s?k={q}"),
@@ -43,7 +51,9 @@ MARKETS = {m.key: m for m in (
     Market("zenmarket", "zenmarket.jp", r"/(?:[\w-]+/)?(?:auction|item|product)\.aspx"),
     Market("buyee", "buyee.jp", r"/item/(?:yahoo/auction/|[^/]+/)[^/]+"),
     Market("canon_mx", "tiendacanon.com.mx", r"/(?:es_mx/)?p/[^/]+"),
-    Market("seiko_mx", "seikomexico.com", r"/products/[^/]+/?$", "https://seikomexico.com/search/suggest.json?q={q}&resources%5Btype%5D=product"),
+    *(Market(key, domain, r"/products/[^/]+/?$", "https://" +
+             ("www." if key in {"tie_store","otaa"} else "") + domain +
+             "/search/suggest.json?q={q}&resources%5Btype%5D=product") for key,(domain,_) in SHOP_STORES.items()),
     Market("seiko_jp", "seikowatches.com", r"/[a-z]{2,6}-[a-z]{2}/products/[^/]+/[^/]+"),
     Market("nordstrom", "nordstrom.com", r"/s/(?:[^/]+/)?\d+"),
     Market("akeeni", "akeeni.com", r"/products?/[^/]+/?$", "https://akeeni.com/wp-json/wc/store/v1/products?search={q}&per_page=20"),

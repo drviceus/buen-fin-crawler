@@ -107,7 +107,8 @@ def main():
     p.add_argument("--url-anterior",help="URL base de salud del túnel manual actual.")
     a = p.parse_args()
     if a.accion=="estado":
-        if not ready(a.bin,HEALTH):
+        label = "gui/"+str(os.getuid())+"/"+LABEL
+        if subprocess.run(["launchctl","print",label],capture_output=True).returncode or not ready(a.bin,HEALTH):
             sys.exit("El túnel gestionado por launchd aún no confirma disponibilidad.")
         print("Túnel disponible.")
         return

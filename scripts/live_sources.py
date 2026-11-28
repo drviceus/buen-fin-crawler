@@ -16,7 +16,7 @@ from urllib.robotparser import RobotFileParser
 from bs4 import BeautifulSoup
 import catalog
 from crawler import block_reason, products_jsonld
-from marketplaces import MARKETS, identity, listing
+from marketplaces import MARKETS, SHOP_STORES, identity, listing
 from store_guard import StoreGuard
 
 AGENT = "BuenFin/0.3"
@@ -51,7 +51,7 @@ def read(url, token=None, api_headers=None):
 def allowed():
     config = catalog.DATA / "fuentes.json"
     if not config.exists():
-        return {"akeeni", "seiko_mx","amazon_crawler"}
+        return {"akeeni", "amazon_crawler", *SHOP_STORES}
     values = json.loads(config.read_text())["lectura_autorizada"]
     if not isinstance(values, list) or any(k not in MARKETS and k not in {"ml_api","amazon_crawler","yahoo_shopping_api","rakuten_api"} for k in values):
         raise ValueError("Configuración de fuentes inválida.")
@@ -265,7 +265,7 @@ def run_one(guard, enabled, market, url, stage):
         rows = ml_rows(body, api)
     elif woo:
         rows = woo_public.parse(body, stage, url)
-    elif market == "seiko_mx" and stage == "search":
+    elif market in SHOP_STORES and stage == "search":
         data = json.loads(body)["resources"]["results"]["products"]
         rows = []
         for p in data[:20]:
@@ -273,13 +273,13 @@ def run_one(guard, enabled, market, url, stage):
             # documented storefront path component, independent of those tags.
             if not re.fullmatch("[a-zA-Z0-9_-]+", p.get("handle", "")):
                 continue
-            rows.append({"url": "https://seikomexico.com/products/"+p["handle"], "titulo": p["title"][:300]})
+            rows.append({"url": "https://"+urlsplit(url).netloc+"/products/"+p["handle"], "titulo": p["title"][:300]})
     elif stage == "detail":
         rows = details(body, url)
     else:
         rows = cards(body, url, market)
     at = time.time()
-    if market == "seiko_mx" and stage == "detail" and not rows:
+    if market in SHOP_STORES and stage == "detail" and not rows:
         ajax = url.split("?")[0].rstrip("/") + ".js"
         denial = permitted(guard, group, ajax)
         if denial:

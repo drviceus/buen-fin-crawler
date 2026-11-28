@@ -39,19 +39,32 @@ def main():
             proc.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
             proc.stdin.flush()
             names = [tool["name"] for tool in rpc("tools/list", {})["tools"]]
-            if init["serverInfo"]["version"] != "0.3.1" or "planificar_busqueda" not in names:
+            if init["serverInfo"]["version"] != "0.3.1" or len(set(names)) != 9 or "planificar_busqueda" not in names:
                 raise RuntimeError("La instancia no expone el contrato 0.3.1.")
             plan = call("planificar_busqueda", {"productos":[{"descripcion":"中古 着物"},{"descripcion":"XSTO"}],"limite":1})
             if len(plan["productos"]) != 2:
                 raise RuntimeError("Respuesta de planificación incompleta.")
             print(json.dumps({"version":init["serverInfo"]["version"], "herramientas":names}, ensure_ascii=False))
             if args.comercial:
-                call("buscar_lote", {"productos":[{"descripcion":"XSTO"}],"tiendas":["akeeni"]})
-                urls = ["https://akeeni.com/product/xsto-wallet/", "https://seikomexico.com/products/srpk87"]
-                checks = call("verificar_fichas", {"urls":urls})["cobertura"]
-                print(json.dumps(checks,ensure_ascii=False,indent=2))
-                if not all(any(r["estado"] == "verificada" for r in c["observaciones"]) for c in checks):
-                    raise SystemExit("Prueba comercial incompleta. Revisa el resultado por fuente.")
+                wallet = {"marca":"AKEENi","modelo":"XSTO","categoria":"cartera"}
+                seiko = {"marca":"Seiko","modelo":"SRPK87"}
+                batch = call("buscar_lote", {"productos":[wallet],"tiendas":["akeeni"]})
+                result = batch["productos"][0]
+                if not any(o["coincidencia"]=="exacta" for o in result["observaciones"]):
+                    raise SystemExit("La búsqueda real de XSTO no produjo una cartera exacta. " +
+                                     str([r["resultado"] for r in batch["cobertura"]]))
+                if any("phone mount" in o.get("titulo","").casefold() for o in result["observaciones"]):
+                    raise SystemExit("Un accesorio apareció entre las carteras.")
+                for target,url in ((wallet,"https://akeeni.com/product/xsto-wallet/"),
+                                   (seiko,"https://seikomexico.com/products/srpk87")):
+                    report = call("verificar_fichas", {"urls":[url],"producto":target})["cobertura"][0]
+                    exact = [o for o in report["observaciones"] if o["estado"]=="verificada" and o["referencia_exacta"]]
+                    print(json.dumps({"fuente":report.get("tienda"),"resultado":report.get("resultado"),
+                          "consultas_http":report.get("consultas_http"),"exactas_verificadas":len(exact)},ensure_ascii=False))
+                    if not exact:
+                        raise SystemExit("La ficha comercial sigue pendiente.")
+                    comparison = call("comparar_costos",{"ofertas":[{"id":exact[0]["id"]}],"producto":target})
+                    print(json.dumps(comparison["ofertas"][0],ensure_ascii=False))
         finally:
             proc.stdin.close()
 
