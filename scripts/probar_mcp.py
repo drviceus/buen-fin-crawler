@@ -35,12 +35,12 @@ def main():
 
         try:
             init = rpc("initialize", {"protocolVersion":"2025-11-25","capabilities":{},
-                                     "clientInfo":{"name":"buenfin-check","version":"0.3.0"}})
+                                     "clientInfo":{"name":"buenfin-check","version":"0.3.1"}})
             proc.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
             proc.stdin.flush()
             names = [tool["name"] for tool in rpc("tools/list", {})["tools"]]
-            if init["serverInfo"]["version"] != "0.3.0" or "planificar_busqueda" not in names:
-                raise RuntimeError("La instancia no expone el contrato 0.3.0.")
+            if init["serverInfo"]["version"] != "0.3.1" or "planificar_busqueda" not in names:
+                raise RuntimeError("La instancia no expone el contrato 0.3.1.")
             plan = call("planificar_busqueda", {"productos":[{"descripcion":"中古 着物"},{"descripcion":"XSTO"}],"limite":1})
             if len(plan["productos"]) != 2:
                 raise RuntimeError("Respuesta de planificación incompleta.")

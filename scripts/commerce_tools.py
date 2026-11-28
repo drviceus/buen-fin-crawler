@@ -4,14 +4,17 @@ import time
 import catalog
 from landed_cost import quote
 from marketplaces import MARKETS, listing
+from search_terms import queries
+import continuation
+import amazon_batch
 
 
 def obj(props, required=()):
     return {"type": "object", "properties": props, "additionalProperties": False, "required": list(required)}
 
 
-def arr(items, limit):
-    return {"type": "array", "items": items, "minItems": 1, "maxItems": limit}
+def arr(items, limit, minimum=1):
+    return {"type": "array", "items": items, "minItems": minimum, "maxItems": limit}
 
 
 def string(limit=180, pattern=None):
@@ -52,6 +55,8 @@ def validate(value, schema, path="argumentos"):
               and ("pattern" not in schema or re.fullmatch(schema["pattern"], value)))
     elif t == "integer":
         ok = type(value) is int and schema["minimum"] <= value <= schema["maximum"]
+    elif t == "boolean":
+        ok = type(value) is bool
     elif t == "number":
         ok = type(value) in (float, int) and schema["minimum"] <= value <= schema["maximum"]
     if not ok:
@@ -63,12 +68,15 @@ TARGET = obj({**{k: string() for k in ("marca", "modelo", "descripcion", "catego
 TIENDA = option([*MARKETS, "independiente"])
 SEARCH = obj({"productos": arr(TARGET, 8), "tiendas": arr(TIENDA, len(MARKETS)+1),
               "limite": integer(1, 30), "desplazamiento": integer(0, 100000)}, ["productos"])
+BATCH = obj(dict(SEARCH["properties"], continuacion=string(32,"[0-9a-f]{32}"),
+                 desplazamiento_tareas=integer(0,10000)))
 MONEY = {"type": "number", "minimum": 0, "maximum": 10**12}
 ID = string(64, "[0-9a-f]{64}")
 URL = string(2048)
 OFFER = obj({"url": URL, **{k: string(300) for k in ("titulo", "marca", "modelo", "referencia", "categoria",
              "caracteristicas", "vendedor", "variante", "condicion")}, "observado": string(40),
              "promociones": arr(obj({"descripcion": string(), "condicion": string(), "importe": MONEY}, ["descripcion"]), 8),
+             "evidencia":string(1200), "tipo_evidencia":option(["indice","catalogo","ficha_abierta"]),
              "moneda": string(3, "[A-Z]{3}"), "stock": option(["disponible","agotado","vendido","eliminado","desconocido"]),
              **{k: MONEY for k in catalog.MONEY}}, ["url"])
 COSTS = obj({**{k: MONEY for k in ("envio","impuestos","comision","consolidacion","descuento","cupon_condicional")},
@@ -83,33 +91,51 @@ def plan_read_only(args):
 
 def search(args):
     from live_sources import allowed, batch
+    if args.get("continuacion"):
+        if set(args) - {"continuacion","desplazamiento_tareas"}:
+            raise ValueError("Para reanudar usa solo la continuación y el desplazamiento de tareas.")
+        status, saved = continuation.pending(args["continuacion"],args.get("desplazamiento_tareas",0))
+        return dict(status,productos=catalog.plan(saved,log=False)["productos"],llamadas_de_pago=0)
+    if not args.get("productos"):
+        raise ValueError("Indica productos o continuacion.")
     preliminary = catalog.plan(args, log=False)
     sources = allowed()
-    jobs = []
-    for p in preliminary["productos"]:
-        if not p["ampliacion"]:
-            continue
-        for m in p["rutas"]:
-            specialist = {"akeeni": ("akeeni", "xsto"), "seiko_mx": ("seiko", "srpk", "srpe", "sbsa")}
-            if m in specialist and "tiendas" not in args and not any(
-                    token in q.casefold() for token in specialist[m] for q in p["consultas"]):
+    explicit = "tiendas" in args
+    first, expansion, legacy = [], [], []
+    for product in preliminary["productos"]:
+        target = product["producto"]
+        for market in product["rutas"]:
+            if market not in sources and market+"_api" not in sources and not (market=="amazon_mx" and "amazon_crawler" in sources):
                 continue
-            if m in sources:
-                for query in p["consultas"]:
-                    route = MARKETS[m].discovery(query)
-                    if route.startswith("https://"):
-                        jobs.append((m, route, "search"))
-    # Round-robin by query depth so alternatives do not exhaust the first store.
-    jobs = list(dict.fromkeys(jobs))
-    from itertools import zip_longest
-    by_source = {}
-    for job in jobs:
-        by_source.setdefault(job[0], []).append(job)
-    ordered = [j for row in zip_longest(*by_source.values()) for j in row if j]
-    reports = batch(ordered[:6]) if ordered else []
+            terms = queries(target,market)
+            if market == "amazon_mx":
+                if explicit and target.get("marca") and target.get("modelo"):
+                    legacy.append(target)
+                continue
+            specialty = {"akeeni":("akeeni","xsto"),"seiko_mx":("seiko","srpk","srpe","sbsa")}
+            if not explicit and market in specialty and not any(
+                    term in q.casefold() for q in terms for term in specialty[market]):
+                continue
+            routes = [MARKETS[market].discovery(q) for q in terms]
+            jobs = [(market,url,"search") for url in routes if url.startswith("https://")]
+            if jobs:
+                first.append(jobs[0])
+                expansion.extend((jobs[0],job) for job in jobs[1:])
+    first = list(dict.fromkeys(first))
+    reports = batch(first[:6]) if first else []
+    empty = {(r["tienda"],r["url"],"search") for r in reports if r["resultado"] in ("ok","sin_evidencia","cache") and not r["ids"]}
+    more = list(dict.fromkeys(job for parent,job in expansion if parent in empty and job not in first))
+    budget = max(0,6-len(reports))
+    if budget and more:
+        reports.extend(batch(more[:budget]))
+    if legacy:
+        reports.append(amazon_batch.run(legacy[0]))
     final = catalog.plan(args)
-    return {"productos": final["productos"], "cobertura": reports, "consultas_de_fuente_pendientes": max(0,len(jobs)-6),
-            "llamadas_de_pago": 0}
+    run = continuation.start(args,reports)
+    status,_ = continuation.pending(run)
+    return dict(status, productos=final["productos"], cobertura=reports,
+                consultas_de_fuente_pendientes=max(0,len(first)-6)+max(0,len(more)-budget)+max(0,len(legacy)-1),
+                llamadas_de_pago=0)
 
 
 def verify(args):
@@ -158,10 +184,21 @@ def metrics(args):
             "busquedas_recientes": [dict(r) for r in searches]}
 
 
+WEB_HIT = obj({"url":URL,"title":string(300),"snippet":string(1200),"observado":string(40),
+               "tipo_evidencia":option(["indice","ficha_abierta"])},["url","title"])
+SHOP_VARIANT = obj({"url":URL,"title":string(300),"id":string(180),"observado":string(40),
+    "price":obj({"amount":integer(0,10**12),"currency":string(3,"[A-Z]{3}")},["amount","currency"]),
+    "seller":obj({"name":string(180)},["name"]),
+    "availability":obj({"available":{"type":"boolean"}},["available"])},["url","title","id"])
+IMPORT = obj({"fuente":string(80),"fichas":arr(OFFER,100,0),"variantes_shop":arr(SHOP_VARIANT,100,0),
+              "resultados_web":arr(WEB_HIT,100,0),"continuacion":string(32,"[0-9a-f]{32}"),"tarea":ID,
+              "resultado":option(["con_resultados","sin_resultados","error"]),"nota":string(300),
+              "segundos":{"type":"number","minimum":0,"maximum":86400}},["fuente"])
+
 REGISTRY = {
     "planificar_busqueda": (plan_read_only, SEARCH, "Busca en el historial local y prepara rutas por tienda para varios productos, referencias o descripciones. Sin red.", False),
-    "buscar_lote": (search, SEARCH, "Descubre en el catálogo y amplía con fuentes localmente autorizadas. Devuelve cobertura y rutas externas.", True),
-    "incorporar_fichas": (catalog.ingest, obj({"fuente": string(80), "fichas": arr(OFFER, 100)}, ["fuente","fichas"]),
+    "buscar_lote": (search, BATCH, "Descubre en el catálogo y amplía con fuentes localmente autorizadas. Devuelve cobertura y rutas externas.", True),
+    "incorporar_fichas": (continuation.ingest, IMPORT,
                           "Incorpora enlaces u observaciones de Shop, ChatGPT, TinyFish u otra fuente al catálogo privado. Evidencia externa pendiente.", False),
     "verificar_fichas": (verify, obj({"urls": arr(URL, 6), "producto": TARGET}, ["urls"]),
                          "Consulta fichas permitidas y guarda evidencia fechada, variantes y cobertura.", True),

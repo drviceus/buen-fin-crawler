@@ -47,11 +47,11 @@ class Commerce(unittest.TestCase):
     def test_protocol_backwards_compatible(self):
         names = {t["name"] for t in buenfin_mcp.dispatch("tools/list", {})["tools"]}
         self.assertTrue({"estado_buenfin", "buscar_productos", *tools.REGISTRY} <= names)
-        self.assertEqual(buenfin_mcp.dispatch("initialize", {})["serverInfo"]["version"], "0.3.0")
+        self.assertEqual(buenfin_mcp.dispatch("initialize", {})["serverInfo"]["version"], "0.3.1")
 
     def test_accessory_found_in_real_canon_trial(self):
         self.add(dict(BASE, titulo="Tinta para Impresora Compatible con Canon G3170", modelo="G3170", marca="Ryscom"))
-        row = self.read({"marca":"Canon","modelo":"G3170"})[0]
+        row = call("planificar_busqueda",{"productos":[{"marca":"Canon","modelo":"G3170"}]})["productos"][0]["descartadas_muestra"][0]
         self.assertEqual(row["estado"], "descartada")
         self.assertIn("posible_accesorio", row["senales"])
 
@@ -107,7 +107,8 @@ class Commerce(unittest.TestCase):
             catalog.record(c,BASE,"ficha_local",True)
         self.assertEqual(self.read()[0]["estado"],"verificada")
         self.add(dict(BASE,stock="vendido"))
-        self.assertEqual(self.read()[0]["estado"],"descartada")
+        self.assertEqual(self.read(),[])
+        self.assertEqual(call("planificar_busqueda",{"productos":[TARGET]})["productos"][0]["descartadas_muestra"][0]["estado"],"descartada")
 
     def test_costs_known_unknown_discount_and_package(self):
         key = self.add(BASE)[0]

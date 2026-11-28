@@ -6,6 +6,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 import woo_public
+import japan_api
 import shopify_public
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urljoin, urlsplit
@@ -29,8 +30,9 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def read(url, token=None):
+def read(url, token=None, api_headers=None):
     headers = {"User-Agent": AGENT, "Accept": "text/html,application/json,text/plain"}
+    headers.update(api_headers or {})
     if token:
         headers["Authorization"] = "Bearer " + token
     try:
@@ -49,21 +51,21 @@ def read(url, token=None):
 def allowed():
     config = catalog.DATA / "fuentes.json"
     if not config.exists():
-        return {"akeeni", "seiko_mx"}
+        return {"akeeni", "seiko_mx","amazon_crawler"}
     values = json.loads(config.read_text())["lectura_autorizada"]
-    if not isinstance(values, list) or any(k not in MARKETS and k != "ml_api" for k in values):
+    if not isinstance(values, list) or any(k not in MARKETS and k not in {"ml_api","amazon_crawler","yahoo_shopping_api","rakuten_api"} for k in values):
         raise ValueError("Configuración de fuentes inválida.")
     return set(values)
 
 
-def access(guard, group, url, token=None):
+def access(guard, group, url, token=None, api_headers=None):
     denial = guard.acquire(group)
     if denial:
         return None, denial
     event = {"result": "network_error"}
     try:
         READS.set(READS.get() + 1)
-        body, event = read(url, token)
+        body, event = read(url, token, api_headers) if api_headers is not None else read(url, token)
         if body and not token and "<" in body[:1024]:
             page = BeautifulSoup(body, "html.parser")
             title = page.title.get_text(strip=True) if page.title else ""
@@ -227,16 +229,23 @@ def ml_token():
 def run_one(guard, enabled, market, url, stage):
     group = GROUP.get(market, market)
     api = stage == "detail" and market == "mercadolibre" and "ml_api" in enabled and ml_item(url)
-    if not api and market not in enabled:
+    jp_api = stage=="search" and market in japan_api.ENDPOINT and market+"_api" in enabled
+    if not api and not jp_api and market not in enabled:
         return [], {"result": "pendiente_permiso"}
     if not url.startswith("https://") or not trusted_host(market, url):
         return [], {"result": "descubrimiento_externo"}
-    key = "v030:" + ("api:" if api else "") + url
+    key = "v030:" + ("api:" if api or jp_api else "") + url
     hit = guard.cached(group, stage, key)
     if hit:
         return hit[0]["rows"], {"result": "cache", "observado": hit[0]["at"]}
     woo = woo_public.endpoint(stage, url) if market == "akeeni" else None
-    if api:
+    if jp_api:
+        request = japan_api.request(market,url)
+        if not request:
+            return [], {"result":"pendiente_credencial"}
+        endpoint,headers = request
+        body,event = access(guard,group,endpoint,api_headers=headers)
+    elif api:
         token = ml_token()
         if not token:
             return [], {"result": "pendiente_credencial"}
@@ -250,7 +259,9 @@ def run_one(guard, enabled, market, url, stage):
         if stage == "detail" and not woo and event.get("status") in (404, 410):
             return [{"url": url, "stock": "eliminado"}], dict(event, observado=time.time())
         return [], event
-    if api:
+    if jp_api:
+        rows = japan_api.rows(market,body)
+    elif api:
         rows = ml_rows(body, api)
     elif woo:
         rows = woo_public.parse(body, stage, url)

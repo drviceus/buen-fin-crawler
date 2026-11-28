@@ -49,7 +49,7 @@ MARKETS = {m.key: m for m in (
     Market("akeeni", "akeeni.com", r"/products?/[^/]+/?$", "https://akeeni.com/wp-json/wc/store/v1/products?search={q}&per_page=20"),
     Market("shopify", "myshopify.com", r"/products/[^/]+/?$"),
 )}
-TRACKING = {"tag", "ref", "ref_", "gclid", "fbclid", "qid", "sprefix", "crid", "dib", "dib_tag", "sr", "ufe", "referrer", "tracking_id", "matt_tool", "__mk_es_mx", "keywords", "language", "linkcode", "linkid", "hvadid", "mcid", "scid", "sc2id"}
+TRACKING = {"_gsid", "tag", "ref", "ref_", "gclid", "fbclid", "qid", "sprefix", "crid", "dib", "dib_tag", "sr", "ufe", "referrer", "tracking_id", "matt_tool", "__mk_es_mx", "keywords", "language", "linkcode", "linkid", "hvadid", "mcid", "scid", "sc2id"}
 PUBLIC_KEYS = {"variant", "sku", "skuid", "item_id", "wid", "m", "smid", "seller", "sellerid",
                "var", "th", "psc", "color", "size", "id", "code", "item", "itemcode", "quantity",
                "sku_id", "offeringid", "variation", "variation_id", "pid", "c", "s", "shp", "page"}

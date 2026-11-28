@@ -20,7 +20,7 @@ import sqlite3
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = ROOT / ".venv" / "bin" / "python3"
 CRAWLER = ROOT / "scripts" / "crawler.py"
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28")
 TOOLS = [
     {"name": "estado_buenfin", "description": "Comprueba que el puente BuenFin se ejecuta localmente. No consulta tiendas.", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}, "annotations": {"readOnlyHint": True, "openWorldHint": False}},
@@ -68,7 +68,7 @@ def summary(r):
     fields = ("store", "url", "title", "brand", "seller", "price", "currency", "shipping", "total_before_unconfirmed_taxes", "stock", "condition", "flags", "checked_at", "match", "source", "cache_age_seconds")
     return {k: r.get(k) for k in fields}
 
-def search(a):
+def search(a, include_cards=False):
     marca, modelo, pages, include, exclude = arguments(a)
     if not PYTHON.is_file() or not CRAWLER.is_file():
         raise RuntimeError("No se encontró el crawler o su entorno .venv.")
@@ -100,7 +100,7 @@ def search(a):
         report = json.loads(output.read_text(encoding="utf-8"))
     candidates = report["candidates"]
     urls = {r["url"] for r in candidates}
-    return {"receipt": receipt, "execution": "local", "platform": platform.system(),
+    return {**({"tarjetas":report.get("discovered",[])} if include_cards else {}), "receipt": receipt, "execution": "local", "platform": platform.system(),
             "architecture": platform.machine(), "checked_at": report.get("checked_at"),
             "marca": marca, "modelo": modelo, "coverage": report["coverage"],
             "guard": report.get("guard"),

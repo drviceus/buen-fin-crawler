@@ -124,9 +124,21 @@ def lookup(conn, target, markets, limit, offset=0):
         index_clause = "AND rowid IN (SELECT rowid FROM offer_fts WHERE offer_fts MATCH ?)"
         index_values = [" OR ".join('"' + w.replace('"', '""') + '"' for w in words)]
     sql = f"""SELECT *, ({score}) AS relevance FROM offer WHERE market IN ({placeholders}) {index_clause}
-              AND relevance > 0 ORDER BY relevance DESC, at DESC, id LIMIT ? OFFSET ?"""
-    rows = conn.execute(sql, [*words, *markets, *index_values, limit + 1, offset]).fetchall()
-    return [view(row, target) for row in rows[:limit]], len(rows) > limit
+              AND relevance > 0 ORDER BY relevance DESC, at DESC, id"""
+    observations, excluded = [], []
+    for row in conn.execute(sql,[*words,*markets,*index_values]):
+        value = view(row,target)
+        if value["estado"] == "descartada":
+            if len(excluded)<8:
+                excluded.append(value)
+            continue
+        if offset:
+            offset -= 1
+            continue
+        observations.append(value)
+        if len(observations)>limit:
+            break
+    return observations[:limit],len(observations)>limit,excluded
 
 
 def plan(args, log=True):
@@ -139,9 +151,9 @@ def plan(args, log=True):
         priority = sorted(markets, key=lambda m: -yields.get(m, 0))
         products = []
         for target in args["productos"]:
-            found, more = lookup(c, target, markets, limit, offset)
+            found, more, excluded = lookup(c, target, markets, limit, offset)
             qs = queries(target)
-            products.append({"producto": target, "consultas": qs, "observaciones": found, "hay_mas": more,
+            products.append({"producto": target, "consultas": qs, "observaciones": found, "hay_mas": more, "descartadas_muestra":excluded,
                              "ampliacion": sum(r["estado"] != "descartada" for r in found) < limit,
                              "rutas": {m: MARKETS[m].discovery(queries(target,m)[0]) for m in priority if m in MARKETS}})
         if log:
