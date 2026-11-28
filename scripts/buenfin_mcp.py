@@ -14,11 +14,13 @@ import sys
 import tempfile
 import uuid
 from store_guard import StoreGuard
+import commerce_tools
+import sqlite3
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = ROOT / ".venv" / "bin" / "python3"
 CRAWLER = ROOT / "scripts" / "crawler.py"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28")
 TOOLS = [
     {"name": "estado_buenfin", "description": "Comprueba que el puente BuenFin se ejecuta localmente. No consulta tiendas.", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}, "annotations": {"readOnlyHint": True, "openWorldHint": False}},
@@ -124,7 +126,7 @@ def dispatch(method, p):
     if method == "ping":
         return {}
     if method == "tools/list":
-        return {"tools": TOOLS}
+        return {"tools": TOOLS + commerce_tools.definitions()}
     if method == "tools/call":
         try:
             name, a = p.get("name"), p.get("arguments", {})
@@ -133,10 +135,12 @@ def dispatch(method, p):
                                "platform": platform.system(), "architecture": platform.machine(),
                                "checked_at": now(), "crawler_installed": CRAWLER.is_file() and PYTHON.is_file(),
                                "version": VERSION, "paid_api_calls": 0, "guard": StoreGuard().status()})
+            if name in commerce_tools.REGISTRY:
+                return result(commerce_tools.call(name, a))
             if name == "buscar_productos":
                 return result(search(a))
             return result({"error": "Herramienta o argumentos no autorizados."}, True)
-        except (ValueError, RuntimeError, OSError, KeyError) as exc:
+        except (ValueError, RuntimeError, OSError, KeyError, sqlite3.Error) as exc:
             return result({"error": str(exc), "coverage": "incomplete"}, True)
     raise LookupError("Method not found")
 
@@ -160,4 +164,6 @@ def main():
         print(json.dumps(reply, ensure_ascii=False, allow_nan=False), flush=True)
 
 if __name__ == "__main__":
+    if PYTHON.is_file() and Path(sys.prefix) != PYTHON.parent.parent:
+        os.execve(str(PYTHON), [str(PYTHON), str(Path(__file__).resolve())], child_environment())
     main()
