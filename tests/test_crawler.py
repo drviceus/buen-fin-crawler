@@ -64,4 +64,18 @@ class Tests(unittest.TestCase):
         args=SimpleNamespace(seeds=[{'store':'amazon','model':'SRPK87','url':AMZ},{'store':'amazon','model':'SRPK87','url':'https://example.com/dp/B0D84C644J'}])
         self.assertEqual(seed_urls(args,'amazon','SRPK87'),[AMZ])
         self.assertEqual(seed_urls(args,'amazon','SRPE51'),[])
+    def test_amazon_preserve_actual_href_and_variant(self):
+        html='<div data-component-type="s-search-result" data-asin="B0012336NM"><h2><a href="/Canon-PIXMA-G3170/dp/B0012336NM/ref=sr_1_1?th=1&amp;psc=1&amp;tag=tracking"><span>Canon G3170 multifuncional</span></a></h2></div>'
+        cards=parse_search(html,AMZ,'amazon')
+        self.assertEqual(len(cards),1)
+        self.assertEqual(cards[0]['url'],'https://www.amazon.com.mx/Canon-PIXMA-G3170/dp/B0012336NM/ref=sr_1_1?th=1&psc=1')
+        self.assertEqual(cards[0]['url_source'],'amazon_href')
+    def test_amazon_constructed_url_is_labelled(self):
+        html='<div data-component-type="s-search-result" data-asin="B0012336NM"><h2>Canon G3170</h2></div>'
+        self.assertEqual(parse_search(html,AMZ,'amazon')[0]['url_source'],'constructed_asin')
+    def test_amazon_detail_preserves_resolved_path(self):
+        url='https://www.amazon.com.mx/Seiko/dp/B0D84C644J?th=1&smid=SELLER'
+        self.assertEqual(parse_detail(detail(),url,'amazon',['SRPK87'])['url'],url)
+        self.assertEqual(amazon_asin(url),'B0D84C644J')
+        self.assertIsNone(amazon_asin(AMZ+'INVALID'))
 if __name__=='__main__':unittest.main(verbosity=2)
